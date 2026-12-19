@@ -1,6 +1,7 @@
 import { memo, useState } from 'react'
 import { isLowConfidence, needsCheck } from '../api'
 import type { Finding, NewFinding } from '../api'
+import { useCategories } from '../categories'
 import { formatTime, humanizeCategory } from '../format'
 import Modal from './Modal'
 import SnagForm from './SnagForm'
@@ -38,6 +39,7 @@ function FindingCard({
   const [editing, setEditing] = useState(false)
   const [ticking, setTicking] = useState(false)
   const [tickError, setTickError] = useState<string | null>(null)
+  const { labels } = useCategories()
   const manual = finding.source === 'manual'
   const severityLabel = `${finding.severity.charAt(0).toUpperCase()}${finding.severity.slice(1)} severity`
   const unchecked = needsCheck(finding)
@@ -121,7 +123,7 @@ function FindingCard({
           <span className="finding-title">{finding.title}</span>
         </span>
         <span className="finding-row-meta">
-          <span className="category-chip">{humanizeCategory(finding.category)}</span>
+          <span className="category-chip">{humanizeCategory(finding.category, labels)}</span>
           {manual && <span className="manual-chip">Manual</span>}
           {finding.edited && <span className="edited-chip">Edited</span>}
           {unchecked && (

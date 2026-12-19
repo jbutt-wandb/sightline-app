@@ -2,17 +2,17 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-Category = Literal[
-    "paint_defect",
-    "wall_damage",
-    "lighting",
-    "fixture_damage",
-    "flooring",
-    "joinery",
-    "plumbing",
-    "windows_doors",
-    "cleanliness",
-    "other",
+BUILTIN_CATEGORIES: list[tuple[str, str]] = [
+    ("paint_defect", "Paint defect"),
+    ("wall_damage", "Wall damage"),
+    ("lighting", "Lighting"),
+    ("fixture_damage", "Fixture damage"),
+    ("flooring", "Flooring"),
+    ("joinery", "Joinery"),
+    ("plumbing", "Plumbing"),
+    ("windows_doors", "Windows & doors"),
+    ("cleanliness", "Cleanliness"),
+    ("other", "Other"),
 ]
 Severity = Literal["low", "medium", "high"]
 
@@ -21,7 +21,7 @@ LOW_CONFIDENCE = 0.6  # review threshold; frontend/src/api.ts mirrors this value
 
 class Finding(BaseModel):
     id: str
-    category: Category
+    category: str  # a builtin or taught category slug; kept open so old sidecars outlive deletions
     severity: Severity
     title: str
     description: str
@@ -58,6 +58,40 @@ class Analysis(BaseModel):
     findings: list[Finding] = []
     error: str | None = None
     usage: Usage = Usage()
+
+
+class CategoryInfo(BaseModel):
+    slug: str
+    label: str
+    builtin: bool = False
+
+
+class DetectionSpec(BaseModel):
+    """Compiled detection target; the only taught text that reaches analysis prompts."""
+
+    visual_appearance: str
+    where_to_look: str
+    confusable_with: str
+
+
+class TaughtSnag(BaseModel):
+    id: str
+    name: str
+    user_text: str
+    category_slug: str
+    enabled: bool = True
+    spec: DetectionSpec
+    example_count: int = 0
+    created_at: str = ""
+    screen_probability: float = 0.0
+    compile_usage: Usage = Usage()
+
+
+class TaughtRegistry(BaseModel):
+    """User-taught snag types; `categories` holds user-defined ones only."""
+
+    categories: list[CategoryInfo] = []
+    snags: list[TaughtSnag] = []
 
 
 class VideoMeta(BaseModel):

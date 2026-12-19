@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import store
+import taught_store
 from models import Finding, VideoMeta
 
 logger = logging.getLogger(__name__)
@@ -51,8 +52,8 @@ def _ts(seconds: float) -> str:
     return f"{int(seconds) // 60}:{int(seconds) % 60:02d}"
 
 
-def _humanize(category: str) -> str:
-    return category.replace("_", " ").capitalize()
+def _humanize(category: str, labels: dict[str, str]) -> str:
+    return labels.get(category) or category.replace("_", " ").capitalize()
 
 
 def _badge(severity: str) -> str:
@@ -95,16 +96,16 @@ def _frame_data_uri(video_id: str, finding: Finding) -> str | None:
     return "data:image/jpeg;base64," + base64.b64encode(path.read_bytes()).decode()
 
 
-def _summary_row(i: int, f: Finding) -> str:
+def _summary_row(i: int, f: Finding, labels: dict[str, str]) -> str:
     return (
         f"<tr><td>{i}</td><td>{_ts(f.start_s)}</td>"
         f'<td><a href="#{f.id}">{html.escape(f.title)}</a></td>'
-        f"<td>{html.escape(_humanize(f.category))}</td><td>{_badge(f.severity)}</td>"
+        f"<td>{html.escape(_humanize(f.category, labels))}</td><td>{_badge(f.severity)}</td>"
         f'<td>{html.escape(f.location_hint)}</td><td><span class="signoff"></span></td></tr>'
     )
 
 
-def _card(video_id: str, i: int, f: Finding) -> str:
+def _card(video_id: str, i: int, f: Finding, labels: dict[str, str]) -> str:
     manual = f.source == "manual"
     img_uri = _frame_data_uri(video_id, f)
     img = f'<img src="{img_uri}" alt="frame at {_ts(f.start_s)}">' if img_uri else ""
@@ -119,7 +120,7 @@ def _card(video_id: str, i: int, f: Finding) -> str:
     return f"""
   <div class="card" id="{f.id}">
     <h3>{i}. {html.escape(f.title)} {_badge(f.severity)} <span class="tag">{source_tag}</span></h3>
-    <div class="meta">{html.escape(_humanize(f.category))} &middot;
+    <div class="meta">{html.escape(_humanize(f.category, labels))} &middot;
       {_ts(f.start_s)}&ndash;{_ts(f.end_s)} &middot; {html.escape(f.location_hint)}</div>
     {img}
     <p>{html.escape(f.description)}</p>
@@ -136,8 +137,9 @@ def build_report(meta: VideoMeta, findings: list[Finding]) -> str:
         for sev in ("high", "medium", "low")
         if (n := sum(1 for f in findings if f.severity == sev))
     )
-    rows = "\n".join(_summary_row(i, f) for i, f in enumerate(findings, 1))
-    cards = "\n".join(_card(meta.id, i, f) for i, f in enumerate(findings, 1))
+    labels = taught_store.category_labels()
+    rows = "\n".join(_summary_row(i, f, labels) for i, f in enumerate(findings, 1))
+    cards = "\n".join(_card(meta.id, i, f, labels) for i, f in enumerate(findings, 1))
     html_doc = f"""<!doctype html>
 <html lang="en">
 <head>

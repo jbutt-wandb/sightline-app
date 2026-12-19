@@ -14,7 +14,9 @@ export function parseTime(text: string): number | null {
   return null
 }
 
-export function humanizeCategory(category: Category): string {
+export function humanizeCategory(category: Category, labels?: Record<string, string>): string {
+  const label = labels?.[category]
+  if (label) return label
   const text = category.replace(/_/g, ' ')
   return text.charAt(0).toUpperCase() + text.slice(1)
 }

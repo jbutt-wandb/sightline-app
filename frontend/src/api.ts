@@ -1,14 +1,11 @@
-export type Category =
-  | 'paint_defect'
-  | 'wall_damage'
-  | 'lighting'
-  | 'fixture_damage'
-  | 'flooring'
-  | 'joinery'
-  | 'plumbing'
-  | 'windows_doors'
-  | 'cleanliness'
-  | 'other'
+/** Category slugs are dynamic (builtin + user-taught); validated server-side. */
+export type Category = string
+
+export interface CategoryInfo {
+  slug: string
+  label: string
+  builtin: boolean
+}
 
 export type Severity = 'low' | 'medium' | 'high'
 
@@ -224,4 +221,9 @@ export async function deleteFinding(id: string, findingId: string): Promise<void
 
 export function reportUrl(id: string): string {
   return `/api/videos/${id}/report`
+}
+
+export async function listCategories(): Promise<CategoryInfo[]> {
+  const body = await request<{ categories: CategoryInfo[] }>('/api/categories')
+  return body.categories
 }

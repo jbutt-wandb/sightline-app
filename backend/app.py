@@ -16,12 +16,13 @@ from pydantic import BaseModel
 import openai_client
 import report
 import store
+import taught_api
+import taught_store
 from analysis import run_analysis, run_verification
 from merge import finding_id as make_finding_id
 from models import (
     LOW_CONFIDENCE,
     Analysis,
-    Category,
     Finding,
     Progress,
     Severity,
@@ -59,6 +60,7 @@ async def lifespan(app: FastAPI):
     setup_logging()
     logger.info("Sightline backend starting (data dir: %s)", store.DATA_DIR)
     store.migrate_loose_files()
+    taught_store.init()
     yield
 
 
@@ -277,9 +279,14 @@ def get_analysis(video_id: str) -> AnalysisResponse:
     return AnalysisResponse(analysis=store.read_analysis(video_id), manual=manual)
 
 
+def require_known_category(slug: str) -> None:
+    if slug not in taught_store.category_slugs():
+        raise HTTPException(status_code=422, detail=f"unknown category {slug!r}")
+
+
 class ManualFindingRequest(BaseModel):
     title: str
-    category: Category
+    category: str
     severity: Severity
     description: str
     location_hint: str
@@ -291,6 +298,7 @@ class ManualFindingRequest(BaseModel):
 @app.post("/api/videos/{video_id}/findings", status_code=201)
 def add_manual_finding(video_id: str, body: ManualFindingRequest) -> Finding:
     meta = get_meta_or_404(video_id)
+    require_known_category(body.category)
     if body.start_s > body.end_s:
         raise HTTPException(status_code=400, detail="start_s must be <= end_s")
     start_s = min(max(body.start_s, 0.0), meta.duration_s)
@@ -319,7 +327,7 @@ def add_manual_finding(video_id: str, body: ManualFindingRequest) -> Finding:
 
 class FindingPatch(BaseModel):
     title: str | None = None
-    category: Category | None = None
+    category: str | None = None
     severity: Severity | None = None
     description: str | None = None
     reasoning: str | None = None
@@ -333,6 +341,8 @@ class FindingPatch(BaseModel):
 def edit_finding(video_id: str, finding_id: str, body: FindingPatch) -> Finding:
     meta = get_meta_or_404(video_id)
     updates = body.model_dump(exclude_unset=True)
+    if "category" in updates:
+        require_known_category(updates["category"])
     analysis = store.read_analysis(video_id)
     manual = store.read_manual(video_id)
     sources = [("manual", manual), ("model", analysis.findings if analysis else [])]
@@ -438,9 +448,10 @@ def get_report(video_id: str) -> HTMLResponse:
             "review them in the app first.",
         )
     findings = sorted(model + manual, key=lambda f: f.start_s)
-    report.warm_frames(video_id, findings)  # back-fills frames for late-added snags
     return HTMLResponse(report.build_report(meta, findings))
 
+
+app.include_router(taught_api.router)
 
 frontend_dist = store.REPO_ROOT / "frontend" / "dist"
 if (frontend_dist / "index.html").is_file():

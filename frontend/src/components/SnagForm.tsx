@@ -1,20 +1,8 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import type { Category, Finding, NewFinding, Severity } from '../api'
-import { formatTime, humanizeCategory, parseTime } from '../format'
-
-const CATEGORIES: Category[] = [
-  'paint_defect',
-  'wall_damage',
-  'lighting',
-  'fixture_damage',
-  'flooring',
-  'joinery',
-  'plumbing',
-  'windows_doors',
-  'cleanliness',
-  'other',
-]
+import { useCategories } from '../categories'
+import { formatTime, parseTime } from '../format'
 
 interface Props {
   /** When set, the form edits this finding: fields are prefilled from it. */
@@ -36,6 +24,7 @@ export default function SnagForm({
   onSave,
   onCancel,
 }: Props) {
+  const { categories } = useCategories()
   const [title, setTitle] = useState(initial?.title ?? '')
   const [category, setCategory] = useState<Category>(initial?.category ?? 'other')
   const [severity, setSeverity] = useState<Severity>(initial?.severity ?? 'low')
@@ -108,9 +97,9 @@ export default function SnagForm({
           value={category}
           onChange={(e) => setCategory(e.target.value as Category)}
         >
-          {CATEGORIES.map((c) => (
-            <option key={c} value={c}>
-              {humanizeCategory(c)}
+          {categories.map((c) => (
+            <option key={c.slug} value={c.slug}>
+              {c.label}
             </option>
           ))}
         </select>

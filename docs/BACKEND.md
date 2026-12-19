@@ -211,8 +211,8 @@ first pass's conclusion. The per-question text carries only *what to look for*
 
 | Function | What it does |
 |---|---|
-| `build_report(meta, findings) -> str` | Full self-contained HTML document: title/header carry the video name + generation date (the `<title>` sets the printed PDF's default filename), severity counts, summary table (rows anchor-link to their cards and end in an empty "Resolved" sign-off box for on-site initials), one card per finding (`id = finding id`). Pure string building — reads only cached frames |
-| `warm_frames(video_id, findings)` | Extract every missing `frames/<id>.jpg` with a bounded thread pool (`FRAME_WORKERS = 4` concurrent ffmpeg). Called by the report endpoint before `build_report` (back-fills frames for snags added after analysis, e.g. manual ones) and by the pipeline's post-`done` pre-warm |
+| `build_report(meta, findings) -> str` | Full self-contained HTML document: title/header carry the video name + generation date (the `<title>` sets the printed PDF's default filename), severity counts, summary table (rows anchor-link to their cards and end in an empty "Resolved" sign-off box for on-site initials), one card per finding (`id = finding id`). Calls `warm_frames` first, so snags added after analysis (e.g. manual ones) get their frame on the first report view |
+| `warm_frames(video_id, findings)` | Extract every missing `frames/<id>.jpg` with a bounded thread pool (`FRAME_WORKERS = 4` concurrent ffmpeg). Called by `build_report` (back-fills any missing frames at request time) and by the pipeline's post-`done` pre-warm |
 | `_frame_data_uri(video_id, finding) -> str \| None` | Base64 data URI of the finding's cached frame (None if extraction failed) |
 | `_summary_row` / `_card` / `_badge` / `_ts` / `_humanize` | Row/card/label rendering helpers |
 
