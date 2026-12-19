@@ -4,6 +4,8 @@
 
 Property walkthrough snagging, automated. Drop in a walkthrough video and Sightline finds defects (snags) using OpenAI `gpt-6.3-astra` video understanding, streams them in as timestamped findings beside the player, verifies each finding with a cheap second-pass confidence check, lets you add your own snags manually and teach it entirely new snag types to look for, and exports everything as a printable report.
 
+**▶ Watch the demo:** [demo/out/sightline_demo.mp4](demo/out/sightline_demo.mp4) — a narrated 107-second walkthrough of the whole flow.
+
 ![Analysis view with findings](docs/screenshots/02-analysis-findings.jpg)
 
 ## Requirements & setup
@@ -99,6 +101,10 @@ The report won't build while flagged snags remain unchecked: clicking Report the
 
 ![Report detail](docs/screenshots/06-report-detail.jpg)
 *One section per finding with its frame snapshot.*
+
+### Demo video
+
+The narrated demo at [demo/out/sightline_demo.mp4](demo/out/sightline_demo.mp4) walks the full happy path: upload, AI findings, click-to-evidence, confidence review, edit/delete, manual snags, taught snag types, and the report. It's produced by a scripted local pipeline in `demo/` (narration script, Deepgram Aura-2 voiceover, Playwright screen capture against a sandboxed server, ffmpeg assembly); the pipeline files stay untracked — only the finished video is committed.
 
 ## How it works
 
