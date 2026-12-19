@@ -100,6 +100,10 @@ The report won't build while flagged snags remain unchecked: clicking Report the
 ![Report detail](docs/screenshots/06-report-detail.jpg)
 *One section per finding with its frame snapshot.*
 
+### Demo video
+
+`demo/` holds a scripted pipeline that produces a narrated walkthrough video of the app: `demo/script.md` (narration + shot list), `tts.mjs` (Deepgram Aura-2 voiceover, needs `DEEPGRAM_API_KEY` in `.env`), `record.mjs` (Playwright films the UI against a sandboxed copy of the server on :8001), `assemble.mjs` (ffmpeg mux → `demo/out/sightline_demo.mp4`). Generated media stays untracked.
+
 ## How it works
 
 The backend calls OpenAI `gpt-6.3-astra` through the Responses API with the server-side `video_read` tool. Each video is uploaded once via the Files API and reused across analyses. The model returns structured JSON findings; in windowed mode, overlapping windows are merged heuristically (same category + near-touching time ranges). Everything lives on disk under `data/videos/<id>/` — `meta.json`, `analysis.json`, `manual.json`, and `frames/` for report snapshots.
