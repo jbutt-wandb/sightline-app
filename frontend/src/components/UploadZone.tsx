@@ -159,7 +159,7 @@ export default function UploadTile({
           <path d="m6 10 6-6 6 6" />
           <path d="M4 20h16" />
         </svg>
-        <span className="upload-tile-title">New inspection</span>
+        <span className="upload-tile-title">New Inspection</span>
         {current ? (
           <span className="upload-progress">
             <span className="upload-progress-bar">

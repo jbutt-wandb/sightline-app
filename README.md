@@ -86,7 +86,7 @@ Spotted something the model missed? **+ Add snag** opens an inline form with the
 
 ### 5. Teach it new snag types
 
-**Snag types** in the library toolbar opens the taught-snags manager. Teach a new snag by naming it, describing what to look for, picking a category (or naming a new one), and attaching example media — up to 4 photos or one short clip (≤60 s). Sightline first screens the text (a submission that reads as instructions rather than a visual description is refused with a "Rejected" message), then compiles your words and examples into a concise *detection spec*, shown read-only on the snag's card. Every enabled taught snag (up to 20) is looked for in all future analyses and reported under your chosen category. Toggles disable a snag without deleting it; deleting a snag keeps its category and any findings already filed under it.
+**Onboard Snag** in the library toolbar opens the Snag Types manager. Add a snag by naming it, describing what to look for, picking a category (or naming a new one), and attaching example media — up to 4 photos or one short clip (≤60 s). Sightline first screens the text (a submission that reads as instructions rather than a visual description is refused with a "Rejected" message), then compiles your words and examples into a concise *detection spec*, shown read-only on the snag's card. Every enabled taught snag (up to 20) is looked for in all future analyses and reported under your chosen category. Toggles disable a snag without deleting it; deleting a snag keeps its category and any findings already filed under it.
 
 ### 6. Export the snag report
 

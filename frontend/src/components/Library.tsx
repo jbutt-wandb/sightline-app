@@ -230,7 +230,7 @@ export default function Library({
           </select>
         </label>
         <button className="snag-types-button" onClick={onOpenSnagTypes}>
-          Snag types
+          Onboard Snag
         </button>
         <button
           className="new-inspection-button"
@@ -250,7 +250,7 @@ export default function Library({
             <path d="M12 5v14" />
             <path d="M5 12h14" />
           </svg>
-          New inspection
+          New Inspection
         </button>
       </header>
       <main className="library-main">

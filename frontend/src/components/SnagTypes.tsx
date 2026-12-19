@@ -170,7 +170,7 @@ function TeachForm({ onTaught, onClose }: { onTaught: () => void; onClose: () =>
 
   return (
     <section className="teach-card snag-form">
-      <h2 className="teach-title">Teach a snag type</h2>
+      <h2 className="teach-title">Add Snag</h2>
       <label className="teach-field">
         Name
         <input
@@ -268,7 +268,7 @@ function TeachForm({ onTaught, onClose }: { onTaught: () => void; onClose: () =>
             ? `Uploading… ${phase.percent}%`
             : phase.kind === 'compiling'
               ? 'Checking & compiling…'
-              : 'Teach'}
+              : 'Add Snag'}
         </button>
       </div>
     </section>
@@ -397,14 +397,14 @@ export default function SnagTypes({ onBack }: { onBack: () => void }) {
         </button>
         <div className="toolbar-brand">
           <Logo />
-          <span className="app-wordmark">Snag types</span>
+          <span className="app-wordmark">Snag Types</span>
         </div>
         <span className="taught-count">
           {enabledCount} of {maxEnabled} enabled
         </span>
         {!teaching && (
           <button className="new-inspection-button" onClick={() => setTeaching(true)}>
-            Teach a snag type
+            Add Snag
           </button>
         )}
       </header>

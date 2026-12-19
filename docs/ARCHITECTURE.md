@@ -16,7 +16,7 @@ references that file through the Responses API with the server-side
 Decisions API (`gpt-6-luna`) — verifies each finding against frames sampled
 locally with ffmpeg and rewrites its confidence. Users can also *teach* the
 tool new snag types: each taught snag is screened and compiled once at
-onboarding (see "Teach a snag type" below), and every later analysis prompt
+onboarding (see "Onboard a snag" below), and every later analysis prompt
 carries the compiled detection specs. There is no database, no
 auth, no job queue — analyses run as `asyncio` tasks inside the single backend
 process, and the frontend polls for progress.
@@ -58,7 +58,7 @@ types in `frontend/src/api.ts`.
 | `Analysis` | One analysis run: `status` (`pending/uploading/analyzing/merging/verifying/done/error`), `mode` (`direct/windowed`), `progress` (windows done/total + current range), `findings`, `error`, `usage` (tokens + est. cost) |
 | `VideoMeta` | One video: `id` (8-hex uuid prefix), `name`, `duration_s`, `width`, `height`, `ext`, `openai_file_id` (cached OpenAI Files API id), `created_at` |
 | `VideoInfo` | The library-view projection of `VideoMeta` + current `analysis_status`, plus card data: `uploaded_at` (`created_at`, falling back to source-file mtime for old metas), `findings_total` and `severity_counts` (model + manual findings), and `windows_done`/`windows_total` for the live progress strip; built by `app.py to_info()` |
-| `TaughtRegistry` / `TaughtSnag` / `CategoryInfo` / `DetectionSpec` | The taught-snags registry (see "Teach a snag type" below): user categories (slug + display label; the ten builtins stay code constants in `BUILTIN_CATEGORIES`) and taught snags, each keeping the user's original text, example-frame count, screen probability, compile cost, and its compiled `DetectionSpec` — the only taught text that ever reaches analysis prompts |
+| `TaughtRegistry` / `TaughtSnag` / `CategoryInfo` / `DetectionSpec` | The taught-snags registry (see "Onboard a snag" below): user categories (slug + display label; the ten builtins stay code constants in `BUILTIN_CATEGORIES`) and taught snags, each keeping the user's original text, example-frame count, screen probability, compile cost, and its compiled `DetectionSpec` — the only taught text that ever reaches analysis prompts |
 
 ### On disk: `data/videos/<id>/`
 
@@ -218,12 +218,12 @@ than patching local state.
    inlined as a base64 data URI — so the report has no external references and
    prints to PDF as-is.
 
-### 5. Teach a snag type
+### 5. Onboard a snag
 
-1. The library toolbar's **Snag types** button switches `App.tsx` to the
+1. The library toolbar's **Onboard Snag** button switches `App.tsx` to the
    `#snag-types` view (`SnagTypes.tsx`): the list of taught snags (enabled
    toggles, example thumbnails, read-only compiled spec, delete with a
-   confirm Modal) and the "Teach a snag type" form — name, "what to look
+   confirm Modal) and the "Add Snag" form — name, "what to look
    for" text, a category picker (existing or "New category…"), and example
    media (up to 4 images or one short video).
 2. Submitting sends one multipart `POST /api/taught-snags`
@@ -252,20 +252,20 @@ App.tsx                    three views by hash: Library, SnagTypes (#snag-types)
 │                          or AnalysisView (#v=<id>)
 ├── AppHeader              logo + wordmark banner (analysis view only)
 ├── Library                media-library front page: sticky toolbar (logo, search,
-│   │                      sort, "Snag types", "New inspection"), filter chips, card grid
+│   │                      sort, "Onboard Snag", "New Inspection"), filter chips, card grid
 │   │                      (thumbnail, status badge, duration, severity counts,
 │   │                      progress strip while analysing); whole page is a drop
 │   │                      target; delete w/ confirm Modal
 │   ├── UploadZone         useUploader hook (hidden input + sequential upload queue,
 │   │                      each item carrying its analyse mode) and the dashed
-│   │                      "New inspection" grid tile / empty state
+│   │                      "New Inspection" grid tile / empty state
 │   ├── AnalyseModal       "Analyse after upload": Auto/Windowed radio cards,
 │   │                      Upload & analyse / Upload only / Cancel
 │   └── Modal              (delete confirmation)
 ├── SnagTypes              taught-snags manager (#snag-types): list with enabled
 │   │                      toggles ("x of 20 enabled"), example thumbnails,
 │   │                      read-only compiled specs, delete w/ confirm Modal;
-│   │                      "Teach a snag type" form (name, what-to-look-for text,
+│   │                      "Add Snag" form (name, what-to-look-for text,
 │   │                      category picker + "New category…", example media) with
 │   │                      upload/compile progress and the screening refusal
 │   │                      shown inline

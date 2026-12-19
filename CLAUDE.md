@@ -5,5 +5,6 @@
 - Never kill, restart, or bind port 8000 from a subagent (the user's live server); test servers go on :8001.
 - Never start an OpenAI video analysis from a subagent — it costs real money. The cheap Decisions-API verify pass also counts as spend: coordinator only, deliberately.
 - UK spelling in all user-facing copy. Concise code; no comments that narrate the change.
+- Banner, toolbar, and header button labels use Title Case ("Onboard Snag", "New Inspection"); body copy and inline controls stay sentence case.
 - Native browser dialogs (alert/confirm/prompt) are banned in the frontend — use the custom `Modal`.
 - Backend state is JSON sidecars under `data/videos/<id>/`; all writes must stay atomic (tmp + `os.replace`).
