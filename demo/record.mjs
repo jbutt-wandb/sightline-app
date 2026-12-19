@@ -1,5 +1,7 @@
 // Record the Sightline demo footage against the sandboxed :8001 server.
-// Scenes are paced to the narration durations in audio/timings.json.
+// Scenes are paced to the narration durations in audio/timings.json; a scene
+// may overrun its slot (the next scene then starts late) — actual starts are
+// written to out/scene_offsets.json, which drives the audio placement.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,7 +15,24 @@ const LEAD_IN = 1.2
 const GAP = 0.9
 const TAIL = 1.5
 
+// --- stage the SANDBOX data from the pristine repo copy (read-only source) ---
+const SANDBOX_ANALYSIS = join(
+  '/private/tmp/claude-502/-Users-jbutt-Developer-sightline-app/c253d9eb-7fff-4414-a476-6d11b4630b1b/scratchpad/demo_app',
+  'data', 'videos', VIDEO_ID, 'analysis.json',
+)
+const PRISTINE_ANALYSIS = join(HERE, '..', 'data', 'videos', VIDEO_ID, 'analysis.json')
+{
+  const d = JSON.parse(readFileSync(PRISTINE_ANALYSIS, 'utf8'))
+  d.findings = d.findings.filter((f) => f.source !== 'manual')
+  for (const f of d.findings) {
+    if (f.id.startsWith('7a8086a5') || f.id.startsWith('3c10b467')) f.reviewed = false
+  }
+  writeFileSync(SANDBOX_ANALYSIS, JSON.stringify(d, null, 2))
+  console.log('sandbox staged: 2 flagged cards, no manual findings')
+}
+
 const timings = JSON.parse(readFileSync(join(HERE, 'audio', 'timings.json'), 'utf8')).scenes
+if (timings.length !== 10) throw new Error(`expected 10 scenes, got ${timings.length}`)
 const offsets = []
 {
   let t = LEAD_IN
@@ -22,7 +41,6 @@ const offsets = []
     t += s.duration + GAP
   }
 }
-const TOTAL = offsets[7] + timings[7].duration + TAIL
 
 const CURSOR_SCRIPT = `
 (() => {
@@ -89,12 +107,13 @@ const actual = []
 
 async function scene(n, fn) {
   const target = offsets[n - 1]
-  const wait = target - now()
+  const wait = Math.max(target, (actual.at(-1)?.end ?? 0) + GAP) - now()
   if (wait > 0) await sleep(wait * 1000)
-  else console.warn(`scene ${n} started ${(-wait).toFixed(2)}s late`)
-  actual.push({ scene: n, offset: now() })
+  const entry = { scene: n, offset: now() }
+  actual.push(entry)
   console.log(`scene ${n} @ ${now().toFixed(2)}s (target ${target.toFixed(2)})`)
   await fn(timings[n - 1].duration)
+  entry.end = Math.max(now(), entry.offset + timings[n - 1].duration)
 }
 
 await page.goto(BASE + '/')
@@ -149,9 +168,11 @@ await scene(4, async () => {
   await page.evaluate(() => document.querySelector('video')?.pause())
 })
 
-// 5 — the staged needs-check card: hover, then tick it
+// 5 — the flagged sink card: hover the Check tag, then tick it
 await scene(5, async () => {
-  const flagged = page.locator('li.finding-card.low-confidence').first()
+  const flagged = page.locator('li.finding-card.low-confidence', {
+    hasText: 'Residue and discolouration in kitchen sink',
+  })
   await flagged.scrollIntoViewIfNeeded()
   await sleep(400)
   await glide(page, flagged.locator('.conf-chip'), { steps: 50 })
@@ -163,8 +184,69 @@ await scene(5, async () => {
   await sleep(2500)
 })
 
-// 6 — Onboard Snag page with the taught snag visible
+// 6 — edit a card's severity, then delete the flagged bathroom card
 await scene(6, async () => {
+  const blemish = page.locator('li.finding-card', {
+    hasText: 'Small dark blemish below wall switch',
+  })
+  await blemish.scrollIntoViewIfNeeded()
+  await sleep(300)
+  await glide(page, blemish.locator('.finding-row'), { steps: 40 })
+  await blemish.locator('.finding-row').click()
+  await glide(page, blemish.getByRole('button', { name: 'Edit' }), { steps: 30 })
+  await blemish.getByRole('button', { name: 'Edit' }).click()
+  const sevSelect = blemish.locator('select[aria-label="Severity"]')
+  await glide(page, sevSelect, { steps: 30 })
+  await sevSelect.selectOption('medium')
+  await sleep(500)
+  const save = blemish.locator('.snag-form button[type="submit"]')
+  await glide(page, save, { steps: 30 })
+  await save.click()
+  await sleep(900)
+  const bathroom = page.locator('li.finding-card', {
+    hasText: 'Construction residue on bathroom floor tiles',
+  })
+  await bathroom.scrollIntoViewIfNeeded()
+  await sleep(300)
+  await glide(page, bathroom.locator('.finding-row'), { steps: 35 })
+  await bathroom.locator('.finding-row').click()
+  await glide(page, bathroom.locator('.finding-action-delete'), { steps: 30 })
+  await bathroom.locator('.finding-action-delete').click()
+  const confirm = page.locator('.modal-actions .danger-button')
+  await confirm.waitFor()
+  await glide(page, confirm, { steps: 35 })
+  await sleep(600)
+  await confirm.click()
+  await bathroom.waitFor({ state: 'detached' })
+  await sleep(1200)
+})
+
+// 7 — add a manual snag
+await scene(7, async () => {
+  const addBtn = page.locator('.add-snag-button')
+  await addBtn.scrollIntoViewIfNeeded()
+  await glide(page, addBtn, { steps: 45 })
+  await addBtn.click()
+  const form = page.locator('.snag-form')
+  const title = form.locator('input[aria-label="Title"]')
+  await glide(page, title, { steps: 25, settle: 150 })
+  await title.click()
+  await page.keyboard.type('Scuff on bedroom skirting board', { delay: 35 })
+  const cat = form.locator('select[aria-label="Category"]')
+  await glide(page, cat, { steps: 25, settle: 150 })
+  await cat.selectOption({ label: 'Wall damage' })
+  await sleep(400)
+  const save = form.locator('button[type="submit"]')
+  await glide(page, save, { steps: 30 })
+  await save.click()
+  await page
+    .locator('li.finding-card', { hasText: 'Scuff on bedroom skirting board' })
+    .waitFor()
+  await sleep(1000)
+})
+
+// 8 — Onboard Snag page with the taught snag visible
+await scene(8, async () => {
   await glide(page, page.locator('.back-button'), { steps: 45 })
   await page.locator('.back-button').click()
   await page.locator('.snag-types-button').waitFor()
@@ -173,11 +255,11 @@ await scene(6, async () => {
   await page.locator('.snag-types-button').click()
   await page.locator('.taught-list li').first().waitFor()
   await glide(page, page.locator('.taught-list li').first(), { steps: 45 })
-  const hold = offsets[6] - 2.9 - now()
+  const hold = offsets[8] - 2.9 - now()
   if (hold > 0) await sleep(hold * 1000)
 })
 
-// gap: back to the inspection so scene 7 opens on the video screen
+// gap: back to the inspection so scene 9 opens on the video screen
 {
   await page.locator('.back-button').click()
   const card = page.locator('.video-card-main').first()
@@ -187,8 +269,8 @@ await scene(6, async () => {
   await page.locator('li.finding-card').first().waitFor()
 }
 
-// 7 — the report
-await scene(7, async () => {
+// 9 — the report
+await scene(9, async () => {
   await glide(page, page.locator('.report-link'), { steps: 45 })
   await sleep(800)
   await page.goto(`${BASE}/api/videos/${VIDEO_ID}/report`)
@@ -198,14 +280,14 @@ await scene(7, async () => {
   await smoothWheel(page, 1400, 60, 70)
 })
 
-// 8 — end on the library
-await scene(8, async () => {
+// 10 — end on the library
+await scene(10, async () => {
   await page.goto(BASE + '/')
   await page.getByText('All inspections').waitFor()
   await page.mouse.move(1100, 640, { steps: 35 })
 })
 
-const remaining = TOTAL - now()
+const remaining = actual.at(-1).end + TAIL - now()
 if (remaining > 0) await sleep(remaining * 1000)
 
 await context.close()
@@ -213,6 +295,10 @@ const path = await page.video().path()
 await browser.close()
 writeFileSync(
   join(OUT, 'scene_offsets.json'),
-  JSON.stringify({ lead_in: LEAD_IN, gap: GAP, total: TOTAL, scenes: actual, video: path }, null, 2),
+  JSON.stringify(
+    { lead_in: LEAD_IN, gap: GAP, total: now(), scenes: actual, video: path },
+    null,
+    2,
+  ),
 )
-console.log('recorded', path, 'total', now().toFixed(2) + 's (target ' + TOTAL.toFixed(2) + ')')
+console.log('recorded', path, 'total', now().toFixed(2) + 's')
