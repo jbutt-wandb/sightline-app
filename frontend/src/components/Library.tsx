@@ -108,7 +108,13 @@ function CardMeta({ video }: { video: VideoInfo }) {
   )
 }
 
-export default function Library({ onSelect }: { onSelect: (video: VideoInfo) => void }) {
+export default function Library({
+  onSelect,
+  onOpenSnagTypes,
+}: {
+  onSelect: (video: VideoInfo) => void
+  onOpenSnagTypes: () => void
+}) {
   const [videos, setVideos] = useState<VideoInfo[] | null>(null)
   const [maxUploadMb, setMaxUploadMb] = useState(DEFAULT_MAX_UPLOAD_MB)
   const [error, setError] = useState<string | null>(null)
@@ -223,6 +229,9 @@ export default function Library({ onSelect }: { onSelect: (video: VideoInfo) => 
             <option value="name">Name</option>
           </select>
         </label>
+        <button className="snag-types-button" onClick={onOpenSnagTypes}>
+          Onboard Snag
+        </button>
         <button
           className="new-inspection-button"
           onClick={uploader.openPicker}
@@ -241,7 +250,7 @@ export default function Library({ onSelect }: { onSelect: (video: VideoInfo) => 
             <path d="M12 5v14" />
             <path d="M5 12h14" />
           </svg>
-          New inspection
+          New Inspection
         </button>
       </header>
       <main className="library-main">

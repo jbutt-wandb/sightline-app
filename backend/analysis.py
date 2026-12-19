@@ -8,6 +8,7 @@ import openai_client
 import prompt
 import report
 import store
+import taught_store
 import verify
 from merge import dedupe_ids, finding_id, merge_findings
 from models import Analysis, Finding, Progress, Usage
@@ -135,6 +136,16 @@ def _to_finding(draft: FindingDraft, lo: float, hi: float) -> Finding:
     )
 
 
+def _run_config() -> tuple[str, list[str]]:
+    """(instructions, category slugs) snapshotted once per run, so every window
+    shares one prompt string and mid-run registry edits can't affect the run."""
+    reg = taught_store.load()
+    instructions = prompt.build_system(
+        taught_store.all_categories(reg), taught_store.enabled_snags(reg)
+    )
+    return instructions, taught_store.category_slugs(reg)
+
+
 def _windows(duration_s: float) -> list[tuple[float, float]]:
     """90s windows with 15s overlap covering [0, duration]; a would-be final
     window shorter than 30s is folded into the previous one instead."""
@@ -157,7 +168,11 @@ async def _run_direct(video_id: str) -> None:
     analysis.status = "analyzing"
     await asyncio.to_thread(store.write_analysis, video_id, analysis)
 
-    drafts, usage = await openai_client.analyze(file_id, prompt.user_prompt(meta.duration_s))
+    instructions, categories = _run_config()
+    drafts, usage = await openai_client.analyze(
+        file_id, prompt.user_prompt(meta.duration_s),
+        instructions=instructions, categories=categories,
+    )
     analysis.findings = merge_findings(
         [_to_finding(d, 0.0, meta.duration_s) for d in drafts]
     )
@@ -176,6 +191,7 @@ async def _run_windowed(video_id: str) -> None:
     meta = store.get_meta(video_id)
     analysis = store.read_analysis(video_id) or Analysis(status="pending", mode="windowed")
     file_id = await _ensure_uploaded(video_id, analysis)
+    instructions, categories = _run_config()
     windows = _windows(meta.duration_s)
     logger.info(
         "video %s: window plan = %d windows over %.1fs: %s",
@@ -200,7 +216,10 @@ async def _run_windowed(video_id: str) -> None:
         async with semaphore:
             for attempt in range(2):  # one retry per window
                 try:
-                    drafts, usage = await openai_client.analyze(file_id, text, label)
+                    drafts, usage = await openai_client.analyze(
+                        file_id, text, label,
+                        instructions=instructions, categories=categories,
+                    )
                     spent = openai_client.add_usage(spent, usage)
                     break
                 except Exception as e:

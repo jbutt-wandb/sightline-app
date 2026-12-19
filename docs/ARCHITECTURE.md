@@ -8,12 +8,16 @@ function/endpoint reference, see [BACKEND.md](BACKEND.md).
 
 Sightline is a two-process app: a React SPA (Vite, `frontend/`) talking JSON to
 a FastAPI backend (`backend/`), which keeps all state as plain files on disk
-under `data/videos/<id>/` and calls OpenAI for the actual video understanding.
+under `data/` (`videos/<id>/` per video, `taught_snags/` for the taught-snags
+registry) and calls OpenAI for the actual video understanding.
 Each video is uploaded once to OpenAI's Files API; every analysis request then
 references that file through the Responses API with the server-side
 `video_read` tool. After the merge, a second, much cheaper OpenAI call — the
 Decisions API (`gpt-6-luna`) — verifies each finding against frames sampled
-locally with ffmpeg and rewrites its confidence. There is no database, no
+locally with ffmpeg and rewrites its confidence. Users can also *teach* the
+tool new snag types: each taught snag is screened and compiled once at
+onboarding (see "Onboard a snag" below), and every later analysis prompt
+carries the compiled detection specs. There is no database, no
 auth, no job queue — analyses run as `asyncio` tasks inside the single backend
 process, and the frontend polls for progress.
 
@@ -29,7 +33,7 @@ process, and the frontend polls for progress.
                                                         |                |
                                  reads/writes JSON +    |                |  Files API (upload once)
                                  video + frames (ffmpeg)|                |  Responses API + video_read
-                                                        |                |  Decisions API (confidence)
+                                                        |                |  Decisions API (confidence, teach screen)
                                                         v                v
                                             +------------------+   +-------------+
                                             | disk             |   |  OpenAI     |
@@ -50,10 +54,11 @@ types in `frontend/src/api.ts`.
 
 | Model | What it is |
 |---|---|
-| `Finding` | One snag: `id`, `category` (10-value `Literal`), `severity` (`low/medium/high`), `title`, `description`, `reasoning`, `start_s`/`end_s`, `confidence`, `verified` (True once the confidence came from the verification pass rather than the model's self-estimate), `reviewed` (True once a human ticked the snag as checked; reset when a new verified score arrives), `location_hint`, `source` (`"model"` or `"manual"`), `edited` |
+| `Finding` | One snag: `id`, `category` (a builtin or taught category slug — a plain string, so old sidecars outlive category deletions), `severity` (`low/medium/high`), `title`, `description`, `reasoning`, `start_s`/`end_s`, `confidence`, `verified` (True once the confidence came from the verification pass rather than the model's self-estimate), `reviewed` (True once a human ticked the snag as checked; reset when a new verified score arrives), `location_hint`, `source` (`"model"` or `"manual"`), `edited` |
 | `Analysis` | One analysis run: `status` (`pending/uploading/analyzing/merging/verifying/done/error`), `mode` (`direct/windowed`), `progress` (windows done/total + current range), `findings`, `error`, `usage` (tokens + est. cost) |
 | `VideoMeta` | One video: `id` (8-hex uuid prefix), `name`, `duration_s`, `width`, `height`, `ext`, `openai_file_id` (cached OpenAI Files API id), `created_at` |
 | `VideoInfo` | The library-view projection of `VideoMeta` + current `analysis_status`, plus card data: `uploaded_at` (`created_at`, falling back to source-file mtime for old metas), `findings_total` and `severity_counts` (model + manual findings), and `windows_done`/`windows_total` for the live progress strip; built by `app.py to_info()` |
+| `TaughtRegistry` / `TaughtSnag` / `CategoryInfo` / `DetectionSpec` | The taught-snags registry (see "Onboard a snag" below): user categories (slug + display label; the ten builtins stay code constants in `BUILTIN_CATEGORIES`) and taught snags, each keeping the user's original text, example-frame count, screen probability, compile cost, and its compiled `DetectionSpec` — the only taught text that ever reaches analysis prompts |
 
 ### On disk: `data/videos/<id>/`
 
@@ -74,6 +79,16 @@ directly (except `report.py` via `store.frame_path` / `store.video_path`).
 inspector-added snags in `manual.json` means they are untouched by that
 rewrite — they survive re-analysis by construction, not by careful merging.
 The API (`GET /analysis`) returns both and the frontend concatenates them.
+
+### On disk: `data/taught_snags/`
+
+All access goes through `backend/taught_store.py`: a single `registry.json`
+(one `TaughtRegistry` — user categories + taught snags, written atomically)
+plus one `<snag_id>/example_N.jpg` directory of stored onboarding frames per
+snag. A corrupt registry is quarantined (renamed to
+`registry.json.corrupt-<ts>`) and treated as empty, so a bad file can never
+crash an analysis; the builtin categories are code constants and immune.
+API read-modify-write cycles serialise on `taught_store.REGISTRY_LOCK`.
 
 ## Request flows
 
@@ -111,7 +126,13 @@ Files dropped straight into `data/` are adopted the same way on startup by
    any exception is caught and written to disk as `status: "error"`.
 4. Both paths first call `_ensure_uploaded`: reuse `meta.openai_file_id` if
    cached, else set status `uploading`, call `openai_client.upload_video`
-   (Files API, purpose `user_data`) and cache the id in `meta.json`.
+   (Files API, purpose `user_data`) and cache the id in `meta.json`. Both also
+   snapshot the taught-snags registry **once per run**
+   (`analysis._run_config()`): the system prompt (`prompt.build_system` —
+   category taxonomy plus any enabled taught-target specs) and the allowed
+   category slugs are fixed for the whole run, so every window sends an
+   identical prompt (prompt-cache friendly) and a registry edit mid-run cannot
+   affect an in-flight analysis.
 5. **Direct**: one `openai_client.analyze(file_id, prompt.user_prompt(duration))`
    call over the whole video, then `merge_findings` (dedup within one response),
    `status: "done"`, write.
@@ -197,24 +218,57 @@ than patching local state.
    inlined as a base64 data URI — so the report has no external references and
    prints to PDF as-is.
 
+### 5. Onboard a snag
+
+1. The library toolbar's **Onboard Snag** button switches `App.tsx` to the
+   `#snag-types` view (`SnagTypes.tsx`): the list of taught snags (enabled
+   toggles, example thumbnails, read-only compiled spec, delete with a
+   confirm Modal) and the "Add Snag" form — name, "what to look
+   for" text, a category picker (existing or "New category…"), and example
+   media (up to 4 images or one short video).
+2. Submitting sends one multipart `POST /api/taught-snags`
+   (`taught_api.create_taught_snag`), which runs a strictly ordered pipeline:
+   field caps → duplicate-name check → `teach.prepare_frames` (media → ≤4
+   JPEG frames via ffmpeg) → `teach.screen` (a Decisions API predicate that
+   must score ≥ 0.8 — a rejection returns 422 with the reason and spends
+   nothing further) → `teach.compile_spec` (one astra call distils the text
+   + frames into the bounded `DetectionSpec`) → persist under
+   `taught_store.REGISTRY_LOCK` (example frames written to
+   `data/taught_snags/<id>/`, rolled back on any failure). The response
+   carries the compiled spec and the one-off cost.
+3. From then on `analysis._run_config()` folds every **enabled** snag's spec
+   into each run's system prompt (the fenced data block) and its category
+   slug into the response-schema enum. Deleting a snag removes its media but
+   keeps its category; a category deletes only when no snag uses it, and
+   findings that still reference a deleted category keep the slug (the label
+   lookup falls back to a humanised slug).
+
 ## Frontend structure
 
 ~1000 lines total. No router, no state library — plain `useState` and props.
 
 ```
-App.tsx                    selected video? AnalysisView : Library
+App.tsx                    three views by hash: Library, SnagTypes (#snag-types),
+│                          or AnalysisView (#v=<id>)
 ├── AppHeader              logo + wordmark banner (analysis view only)
 ├── Library                media-library front page: sticky toolbar (logo, search,
-│   │                      sort, "New inspection"), filter chips, card grid
+│   │                      sort, "Onboard Snag", "New Inspection"), filter chips, card grid
 │   │                      (thumbnail, status badge, duration, severity counts,
 │   │                      progress strip while analysing); whole page is a drop
 │   │                      target; delete w/ confirm Modal
 │   ├── UploadZone         useUploader hook (hidden input + sequential upload queue,
 │   │                      each item carrying its analyse mode) and the dashed
-│   │                      "New inspection" grid tile / empty state
+│   │                      "New Inspection" grid tile / empty state
 │   ├── AnalyseModal       "Analyse after upload": Auto/Windowed radio cards,
 │   │                      Upload & analyse / Upload only / Cancel
 │   └── Modal              (delete confirmation)
+├── SnagTypes              taught-snags manager (#snag-types): list with enabled
+│   │                      toggles ("x of 20 enabled"), example thumbnails,
+│   │                      read-only compiled specs, delete w/ confirm Modal;
+│   │                      "Add Snag" form (name, what-to-look-for text,
+│   │                      category picker + "New category…", example media) with
+│   │                      upload/compile progress and the screening refusal
+│   │                      shown inline
 └── AnalysisView           ALL analysis-screen state lives here (see below)
     ├── AnalyzeBar         top bar: back, status/progress label, findings count,
     │   │                  Report link (gated by the "Snags need checking"
@@ -255,10 +309,13 @@ App.tsx                    selected video? AnalysisView : Library
   card, Escape or overlay-click cancels) — never `window.confirm`/`alert`.
   Current uses: delete video (Library), analyse-mode choice (`AnalyseModal`,
   built on `Modal`, used by both Library and AnalyzeBar), "Mark all as
-  checked" confirmation (FindingsPanel), and the "Snags need checking" report
-  gate (AnalyzeBar).
+  checked" confirmation (FindingsPanel), the "Snags need checking" report
+  gate (AnalyzeBar), and the taught-snag delete confirmation (SnagTypes).
 - `api.ts` is the only fetch layer (typed wrappers, error `detail`
-  extraction); `format.ts` holds `formatTime`/`parseTime`/`humanizeCategory`.
+  extraction); `format.ts` holds `formatTime`/`parseTime`/`humanizeCategory`
+  (label lookup with a humanised-slug fallback); `categories.ts` caches
+  `GET /api/categories` behind the `useCategories()` hook, with a hardcoded
+  builtin fallback so the UI renders even if the fetch fails.
 
 ## Key design decisions
 
@@ -283,7 +340,7 @@ App.tsx                    selected video? AnalysisView : Library
   and predictable; it will occasionally merge two distinct same-category
   defects seen in the same seconds.
 - **Confidence is verified, not self-reported.** The model still reports a 0–1
-  `confidence` per finding (prompted in `prompt.SYSTEM`, used by
+  `confidence` per finding (prompted in the system prompt, used by
   `merge._merge_pair` to pick which duplicate's text wins), but a self-grade
   from the pass that produced the finding can't catch its own hallucinations.
   So after the merge a second, independent pass (`verify.py`, OpenAI Decisions
@@ -301,6 +358,22 @@ App.tsx                    selected video? AnalysisView : Library
   frames are sampled stills, so motion-only defects (flicker, drips) may
   score low. Manual snags keep a fixed `confidence: 1.0` and are never
   verified or gated. `SIGHTLINE_VERIFY=0` disables the automatic pass.
+- **Taught snags: compile, don't quote.** Teaching puts user-authored text on
+  the path into analysis prompts — a prompt-injection surface — so raw
+  submissions never get there. A Decisions-API predicate screens every
+  submission first (score < 0.8 or a refusal → 422, nothing persisted,
+  nothing spent on astra); an astra call then compiles it into a bounded,
+  purely descriptive `DetectionSpec` (strict schema, 400-char fields,
+  truncated rather than re-requested); and only that spec — rendered inside a
+  fenced data block appended after every fixed prompt section, with snag
+  names and category labels never appearing outside the fence (the taxonomy
+  lists taught categories as bare `[a-z0-9_]` slugs) — reaches the model.
+  Categories became data for the same feature: `Finding.category` is a plain
+  slug string, so deleting a taught category can't make old sidecars
+  unreadable, and the per-run registry snapshot (`analysis._run_config`)
+  keeps every window's prompt identical and immune to mid-run edits. The spec
+  is read-only in the UI; changing a taught snag means delete + re-teach, so
+  nothing hand-edited ever slips past the screen.
 - **Stale-status recovery is implicit.** If the process dies mid-analysis,
   `analysis.json` is left with a running status; `app.analysis_running` treats
   a running status without a live `asyncio.Task` as not-running, so a new

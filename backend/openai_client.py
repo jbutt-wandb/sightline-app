@@ -8,8 +8,7 @@ from pathlib import Path
 from openai import AsyncOpenAI, BadRequestError
 from pydantic import BaseModel, ValidationError
 
-import prompt
-from models import Category, Severity, Usage
+from models import Severity, Usage
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +40,7 @@ class AnalyzeError(Exception):
 class FindingDraft(BaseModel):
     """models.Finding minus the server-computed id."""
 
-    category: Category
+    category: str  # constrained per request via the schema enum (see _strict_schema)
     severity: Severity
     title: str
     description: str
@@ -56,20 +55,24 @@ class FindingsPayload(BaseModel):
     findings: list[FindingDraft]
 
 
-def _strict_schema() -> dict:
+def _close_schema(node: object) -> None:  # strict mode needs additionalProperties: false
+    if isinstance(node, dict):
+        if node.get("type") == "object":
+            node["additionalProperties"] = False
+        for value in node.values():
+            _close_schema(value)
+    elif isinstance(node, list):
+        for value in node:
+            _close_schema(value)
+
+
+def _strict_schema(categories: list[str]) -> dict:
     schema = FindingsPayload.model_json_schema()
-
-    def close(node: object) -> None:  # strict mode needs additionalProperties: false
-        if isinstance(node, dict):
-            if node.get("type") == "object":
-                node["additionalProperties"] = False
-            for value in node.values():
-                close(value)
-        elif isinstance(node, list):
-            for value in node:
-                close(value)
-
-    close(schema)
+    schema["$defs"]["FindingDraft"]["properties"]["category"] = {
+        "type": "string",
+        "enum": categories,
+    }
+    _close_schema(schema)
     return schema
 
 
@@ -97,10 +100,12 @@ def reasoning_effort() -> str:
     return effort
 
 
-def _request_kwargs(file_id: str, text: str, use_schema: bool) -> dict:
+def _request_kwargs(
+    file_id: str, text: str, use_schema: bool, instructions: str, categories: list[str]
+) -> dict:
     kwargs: dict = {
         "model": MODEL,
-        "instructions": prompt.SYSTEM,
+        "instructions": instructions,
         "reasoning": {"effort": reasoning_effort()},
         "tools": [{"type": "video_read", "execution": "server"}],
         "input": [
@@ -123,7 +128,7 @@ def _request_kwargs(file_id: str, text: str, use_schema: bool) -> dict:
                 "type": "json_schema",
                 "name": "snagging_findings",
                 "strict": True,
-                "schema": _strict_schema(),
+                "schema": _strict_schema(categories),
             }
         }
     return kwargs
@@ -175,7 +180,12 @@ def _parse(text: str) -> FindingsPayload:
 
 
 async def analyze(
-    file_id: str, text: str, label: str = "direct"
+    file_id: str,
+    text: str,
+    label: str = "direct",
+    *,
+    instructions: str,
+    categories: list[str],
 ) -> tuple[list[FindingDraft], Usage]:
     """One video-understanding request; retries once on invalid output.
 
@@ -192,7 +202,7 @@ async def analyze(
         try:
             try:
                 resp = await client().responses.create(
-                    **_request_kwargs(file_id, text, _use_schema)
+                    **_request_kwargs(file_id, text, _use_schema, instructions, categories)
                 )
             except BadRequestError:
                 if not _use_schema:
@@ -202,7 +212,7 @@ async def analyze(
                     "request [%s]: json_schema rejected, falling back to plain JSON", label
                 )
                 resp = await client().responses.create(
-                    **_request_kwargs(file_id, text, False)
+                    **_request_kwargs(file_id, text, False, instructions, categories)
                 )
         except Exception as e:
             logger.error("request [%s] failed: %s", label, e)
@@ -217,7 +227,16 @@ async def analyze(
         )
         logger.debug("request [%s] output: %r", label, resp.output_text)
         try:
-            return _parse(resp.output_text).findings, total
+            drafts = _parse(resp.output_text).findings
+            known = set(categories)
+            for d in drafts:  # plain-JSON fallback enforces no enum
+                if d.category not in known:
+                    logger.warning(
+                        "request [%s]: unknown category %r coerced to 'other'",
+                        label, d.category,
+                    )
+                    d.category = "other"
+            return drafts, total
         except (ValidationError, ValueError) as e:
             last_err = e
             if attempt == 0:

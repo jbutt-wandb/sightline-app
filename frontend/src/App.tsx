@@ -4,6 +4,9 @@ import type { VideoInfo } from './api'
 import AnalysisView from './components/AnalysisView'
 import AppHeader from './components/AppHeader'
 import Library from './components/Library'
+import SnagTypes from './components/SnagTypes'
+
+const SNAG_TYPES_HASH = '#snag-types'
 
 function hashVideoId(): string | null {
   const match = window.location.hash.match(/^#v=(.+)$/)
@@ -18,11 +21,18 @@ function clearHash(replace: boolean) {
 
 export default function App() {
   const [selected, setSelected] = useState<VideoInfo | null>(null)
+  const [showSnagTypes, setShowSnagTypes] = useState(window.location.hash === SNAG_TYPES_HASH)
   const selectedRef = useRef(selected)
   selectedRef.current = selected
 
   useEffect(() => {
     const sync = () => {
+      if (window.location.hash === SNAG_TYPES_HASH) {
+        setSelected(null)
+        setShowSnagTypes(true)
+        return
+      }
+      setShowSnagTypes(false)
       const id = hashVideoId()
       if (!id) {
         setSelected(null)
@@ -51,24 +61,34 @@ export default function App() {
   }, [])
 
   const select = (video: VideoInfo) => {
+    setShowSnagTypes(false)
     setSelected(video)
     if (hashVideoId() !== video.id) window.location.hash = `v=${encodeURIComponent(video.id)}`
   }
 
   const back = () => {
     setSelected(null)
+    setShowSnagTypes(false)
     if (window.location.hash) clearHash(false)
+  }
+
+  const openSnagTypes = () => {
+    setSelected(null)
+    setShowSnagTypes(true)
+    if (window.location.hash !== SNAG_TYPES_HASH) window.location.hash = SNAG_TYPES_HASH
   }
 
   return (
     <div className="app-shell">
-      {selected ? (
+      {showSnagTypes ? (
+        <SnagTypes onBack={back} />
+      ) : selected ? (
         <>
           <AppHeader />
           <AnalysisView key={selected.id} video={selected} onBack={back} />
         </>
       ) : (
-        <Library onSelect={select} />
+        <Library onSelect={select} onOpenSnagTypes={openSnagTypes} />
       )}
     </div>
   )
