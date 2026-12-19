@@ -16,3 +16,9 @@ __pycache__/
 
 # project planning notes stay local
 docs/next_steps.md
+
+# demo pipeline stays local; only the finished video is tracked
+demo/*
+!demo/out/
+demo/out/*
+!demo/out/sightline_demo.mp4

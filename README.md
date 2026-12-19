@@ -4,6 +4,8 @@
 
 Property walkthrough snagging, automated. Drop in a walkthrough video and Sightline finds defects (snags) using OpenAI `gpt-6.3-astra` video understanding, streams them in as timestamped findings beside the player, verifies each finding with a cheap second-pass confidence check, lets you add your own snags manually and teach it entirely new snag types to look for, and exports everything as a printable report.
 
+**▶ Watch the demo:** [demo/out/sightline_demo.mp4](demo/out/sightline_demo.mp4) — a narrated 107-second walkthrough of the whole flow.
+
 ![Analysis view with findings](docs/screenshots/02-analysis-findings.jpg)
 
 ## Requirements & setup
@@ -102,7 +104,7 @@ The report won't build while flagged snags remain unchecked: clicking Report the
 
 ### Demo video
 
-`demo/` holds a scripted pipeline that produces a narrated walkthrough video of the app: `demo/script.md` (narration + shot list), `tts.mjs` (Deepgram Aura-2 voiceover, needs `DEEPGRAM_API_KEY` in `.env`), `record.mjs` (Playwright films the UI against a sandboxed copy of the server on :8001), `assemble.mjs` (ffmpeg mux → `demo/out/sightline_demo.mp4`). Generated media stays untracked.
+The narrated demo at [demo/out/sightline_demo.mp4](demo/out/sightline_demo.mp4) walks the full happy path: upload, AI findings, click-to-evidence, confidence review, edit/delete, manual snags, taught snag types, and the report. It's produced by a scripted local pipeline in `demo/` (narration script, Deepgram Aura-2 voiceover, Playwright screen capture against a sandboxed server, ffmpeg assembly); the pipeline files stay untracked — only the finished video is committed.
 
 ## How it works
 
