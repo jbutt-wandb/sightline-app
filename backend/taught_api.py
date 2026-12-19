@@ -5,6 +5,7 @@ import logging
 import shutil
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -59,6 +60,31 @@ def _enabled_count(reg) -> int:
     return sum(1 for s in reg.snags if s.enabled)
 
 
+async def _read_capped(files: list[UploadFile]) -> list[tuple[str, bytes]]:
+    """Read uploads in 1 MB chunks, enforcing count and per-file caps before/while
+    buffering — never the whole body first."""
+    if len(files) > teach.MAX_EXAMPLE_FRAMES:
+        raise HTTPException(400, f"at most {teach.MAX_EXAMPLE_FRAMES} example files")
+    names = [f.filename or "example" for f in files]
+    videos = {n for n in names if Path(n).suffix.lower() in teach.VIDEO_EXTS}
+    if videos and len(files) > 1:
+        raise HTTPException(400, "provide either images or a single video, not both")
+    uploads: list[tuple[str, bytes]] = []
+    for f, name in zip(files, names):
+        cap = teach.MAX_VIDEO_BYTES if name in videos else teach.MAX_IMAGE_BYTES
+        chunks: list[bytes] = []
+        size = 0
+        while chunk := await f.read(1 << 20):
+            size += len(chunk)
+            if size > cap:
+                raise HTTPException(
+                    413, f"'{name}' exceeds the {cap >> 20} MB example limit"
+                )
+            chunks.append(chunk)
+        uploads.append((name, b"".join(chunks)))
+    return uploads
+
+
 @router.post("/taught-snags", status_code=201)
 async def create_taught_snag(
     name: str = Form(...),
@@ -82,13 +108,16 @@ async def create_taught_snag(
     reg = taught_store.load()
     if any(s.name.lower() == name.lower() for s in reg.snags):
         raise HTTPException(409, f'a taught snag named "{name}" already exists')
+    chosen_category: CategoryInfo | None = None
     if category_slug:
-        labels = taught_store.category_labels(reg)
-        if category_slug not in labels:
+        chosen_category = next(
+            (c for c in taught_store.all_categories(reg) if c.slug == category_slug), None
+        )
+        if chosen_category is None:
             raise HTTPException(422, f"unknown category: {category_slug}")
-        label = labels[category_slug]
+        label = chosen_category.label
 
-    uploads = [(f.filename or "example", await f.read()) for f in files]
+    uploads = await _read_capped(files)
     try:
         frames = await asyncio.to_thread(teach.prepare_frames, uploads)
     except teach.TeachRejected as e:
@@ -117,10 +146,18 @@ async def create_taught_snag(
         reg = taught_store.load()
         if any(s.name.lower() == name.lower() for s in reg.snags):
             raise HTTPException(409, f'a taught snag named "{name}" already exists')
+        if (
+            chosen_category is not None
+            and not chosen_category.builtin
+            and all(c.slug != chosen_category.slug for c in reg.categories)
+        ):  # the category was deleted while we screened/compiled: re-insert it
+            reg.categories.append(chosen_category)
         snag_id = uuid.uuid4().hex[:8]
         media_dir = taught_store.snag_media_dir(snag_id)
+        created_dir = False
         try:
             media_dir.mkdir(parents=True, exist_ok=False)
+            created_dir = True
             for i, frame in enumerate(frames):
                 (media_dir / f"example_{i}.jpg").write_bytes(frame)
             slug = category_slug or taught_store.slugify(label, reg)
@@ -142,7 +179,8 @@ async def create_taught_snag(
             reg.snags.append(snag)
             taught_store.save(reg)
         except BaseException:
-            shutil.rmtree(media_dir, ignore_errors=True)
+            if created_dir:
+                shutil.rmtree(media_dir, ignore_errors=True)
             raise
     notice = (
         f"Saved but disabled: {teach.MAX_ENABLED} snag types are already enabled. "
@@ -201,7 +239,8 @@ async def delete_category(slug: str) -> dict:
 
 @router.get("/taught-snags/{snag_id}/examples/{n}")
 def get_example(snag_id: str, n: int) -> FileResponse:
+    snag = _find(taught_store.load(), snag_id)
     path = taught_store.snag_media_dir(snag_id) / f"example_{n}.jpg"
-    if not path.is_file():
+    if not 0 <= n < snag.example_count or not path.is_file():
         raise HTTPException(status_code=404, detail="example not found")
     return FileResponse(path, media_type="image/jpeg")

@@ -32,7 +32,10 @@ def load() -> TaughtRegistry:
         return TaughtRegistry.model_validate_json(_REGISTRY.read_text())
     except (ValidationError, ValueError) as e:
         quarantine = _REGISTRY.with_name(f"registry.json.corrupt-{int(time.time())}")
-        _REGISTRY.rename(quarantine)
+        try:
+            _REGISTRY.rename(quarantine)
+        except OSError:  # a concurrent loader already quarantined it
+            pass
         logger.error(
             "taught-snag registry corrupt, quarantined to %s: %s", quarantine.name, e
         )

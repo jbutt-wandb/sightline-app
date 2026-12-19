@@ -6,10 +6,11 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -39,7 +40,6 @@ MEDIA_TYPES = {
     "webm": "video/webm",
     "mkv": "video/x-matroska",
 }
-RUNNING_STATUSES = {"pending", "uploading", "analyzing", "merging", "verifying"}
 ANALYSIS_RUNNING_DETAIL = "Analysis is running — findings can be edited when it finishes"
 DEFAULT_MAX_UPLOAD_MB = 500
 
@@ -65,6 +65,23 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Sightline", lifespan=lifespan)
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+@app.middleware("http")
+async def localhost_guard(request: Request, call_next):
+    """Single-user local tool: refuse non-local Hosts (DNS rebinding) and
+    cross-origin writes (drive-by POSTs from pages on other sites)."""
+    if (request.url.hostname or "") not in LOCAL_HOSTS:
+        return JSONResponse({"detail": "Sightline serves localhost only"}, status_code=400)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        if origin and (urlsplit(origin).hostname or "") not in LOCAL_HOSTS:
+            return JSONResponse(
+                {"detail": "cross-origin requests are not allowed"}, status_code=403
+            )
+    return await call_next(request)
 
 
 def get_meta_or_404(video_id: str) -> VideoMeta:
@@ -211,11 +228,9 @@ class AnalyzeRequest(BaseModel):
 
 
 def analysis_running(video_id: str) -> bool:
-    """Running = a running status on disk backed by a live task; a stale
-    on-disk running status with no live task (e.g. after a restart) is not."""
-    analysis = store.read_analysis(video_id)
-    if analysis is None or analysis.status not in RUNNING_STATUSES:
-        return False
+    """Running = a live task for this video. Disk status alone never counts
+    (stale after a restart), and the check involves no await, so callers can
+    check-and-reserve atomically within one event-loop step."""
     task = tasks.get(video_id)
     return task is not None and not task.done()
 
@@ -234,8 +249,14 @@ async def start_analysis(video_id: str, body: AnalyzeRequest | None = None) -> A
         video_id, mode, requested, meta.duration_s,
     )
     analysis = Analysis(status="pending", mode=mode)
-    await asyncio.to_thread(store.write_analysis, video_id, analysis)
-    task = asyncio.create_task(run_analysis(video_id, mode))
+
+    async def run() -> None:
+        await asyncio.to_thread(store.write_analysis, video_id, analysis)
+        await run_analysis(video_id, mode)
+
+    # no await between the running-check and this registration: double-POSTs
+    # cannot both pass the guard and start duplicate paid runs
+    task = asyncio.create_task(run())
     tasks[video_id] = task
 
     def discard(t: asyncio.Task) -> None:
@@ -255,8 +276,12 @@ async def start_verification(video_id: str) -> Analysis:
     if analysis_running(video_id):
         raise HTTPException(status_code=409, detail="analysis already running")
     analysis.status = "verifying"
-    await asyncio.to_thread(store.write_analysis, video_id, analysis)
-    task = asyncio.create_task(run_verification(video_id))
+
+    async def run() -> None:
+        await asyncio.to_thread(store.write_analysis, video_id, analysis)
+        await run_verification(video_id)
+
+    task = asyncio.create_task(run())  # registered before any await, as above
     tasks[video_id] = task
 
     def discard(t: asyncio.Task) -> None:
@@ -341,8 +366,6 @@ class FindingPatch(BaseModel):
 def edit_finding(video_id: str, finding_id: str, body: FindingPatch) -> Finding:
     meta = get_meta_or_404(video_id)
     updates = body.model_dump(exclude_unset=True)
-    if "category" in updates:
-        require_known_category(updates["category"])
     analysis = store.read_analysis(video_id)
     manual = store.read_manual(video_id)
     sources = [("manual", manual), ("model", analysis.findings if analysis else [])]
@@ -352,6 +375,10 @@ def edit_finding(video_id: str, finding_id: str, body: FindingPatch) -> Finding:
                 continue
             if source == "model" and analysis_running(video_id):
                 raise HTTPException(status_code=409, detail=ANALYSIS_RUNNING_DETAIL)
+            if "category" in updates and updates["category"] != f.category:
+                # unchanged categories skip validation so findings keeping a
+                # deleted category's slug stay editable
+                require_known_category(updates["category"])
             data = f.model_dump() | updates
             if data["start_s"] > data["end_s"]:
                 raise HTTPException(status_code=400, detail="start_s must be <= end_s")

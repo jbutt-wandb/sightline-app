@@ -18,10 +18,14 @@ All endpoints, request/response Pydantic models, task registry, logging setup.
 Holds the module-level `tasks: dict[str, asyncio.Task]` mapping video id →
 running analysis *or verification* task; a done-callback removes each entry
 when its task finishes (only if the slot still holds that same task), so
-completed runs don't accumulate. `RUNNING_STATUSES =
-{"pending", "uploading", "analyzing", "merging", "verifying"}` is the single
-definition of "running" used by `analysis_running()` — so the 409 guards on
-model-finding mutations also cover the verification stage. The taught-snags
+completed runs don't accumulate. `analysis_running()` is simply "a live task
+exists in `tasks`" — the check and the slot reservation happen synchronously
+(the task is created and registered before any await), so two near-simultaneous
+Analyse clicks can't both start a paid run, and the 409 guards on model-finding
+mutations cover the verification stage too. A small middleware rejects requests
+whose `Host` isn't local (400) and non-GET requests carrying a non-local
+`Origin` header (403), so a web page you happen to visit can't blind-POST to
+the API and spend tokens. The taught-snags
 and category routes live in `taught_api.py` (an `APIRouter` included just
 before the static mount).
 
@@ -44,7 +48,7 @@ temp file via `try/finally`.
 | `lifespan(app)` | Startup: load `.env`, configure logging, `taught_store.init()`, `store.migrate_loose_files()` |
 | `get_meta_or_404(video_id) -> VideoMeta` | Shared meta lookup; raises HTTP 404 |
 | `to_info(meta) -> VideoInfo` | Meta + current analysis status, for list/upload responses |
-| `analysis_running(video_id) -> bool` | True only if disk status is running **and** a live task exists (survives crashes leaving stale statuses) |
+| `analysis_running(video_id) -> bool` | True iff a live task is registered in `tasks` (no disk read — the slot is reserved synchronously at start, closing the double-start race) |
 | `needs_check(f) -> bool` | `source == "model" and confidence < LOW_CONFIDENCE and not reviewed` — the one definition of "a human should look at this", used by `mark_all_reviewed` and the report gate |
 | plus one handler per endpoint | see API reference below |
 

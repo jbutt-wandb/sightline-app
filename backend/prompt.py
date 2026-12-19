@@ -1,5 +1,7 @@
 """Prompts for the OpenAI snagging inspection."""
 
+import re
+
 from models import CategoryInfo, TaughtSnag
 
 _INTRO = """\
@@ -57,16 +59,24 @@ the "report as category" value given for that target.
 """
 
 
+def _fence_safe(text: str) -> str:
+    """Make user/model text inert inside the fenced block: no backticks (a line of
+    ``` would close the fence early), newlines and control chars become spaces."""
+    text = text.replace("`", "")
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+    return re.sub(r" {2,}", " ", text).strip()
+
+
 def _taught_block(taught: list[TaughtSnag], labels: dict[str, str]) -> str:
     entries = []
     for i, s in enumerate(sorted(taught, key=lambda t: t.created_at), 1):
         label = labels.get(s.category_slug, s.category_slug)
         entries.append(
-            f"[{i}] name: {s.name} | report as category: {s.category_slug}"
-            f" | category label: {label}\n"
-            f"    visual appearance: {s.spec.visual_appearance}\n"
-            f"    where to look: {s.spec.where_to_look}\n"
-            f"    confusable with: {s.spec.confusable_with}"
+            f"[{i}] name: {_fence_safe(s.name)} | report as category: {s.category_slug}"
+            f" | category label: {_fence_safe(label)}\n"
+            f"    visual appearance: {_fence_safe(s.spec.visual_appearance)}\n"
+            f"    where to look: {_fence_safe(s.spec.where_to_look)}\n"
+            f"    confusable with: {_fence_safe(s.spec.confusable_with)}"
         )
     return _TAUGHT_PREFACE + "```taught-targets\n" + "\n".join(entries) + "\n```\n"
 

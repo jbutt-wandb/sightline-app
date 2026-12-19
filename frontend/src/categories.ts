@@ -18,6 +18,7 @@ export const BUILTIN_CATEGORIES: CategoryInfo[] = [
 
 let cached: CategoryInfo[] | null = null
 let inflight: Promise<CategoryInfo[]> | null = null
+const subscribers = new Set<(cats: CategoryInfo[]) => void>()
 
 function fetchCategories(): Promise<CategoryInfo[]> {
   if (cached) return Promise.resolve(cached)
@@ -33,10 +34,13 @@ function fetchCategories(): Promise<CategoryInfo[]> {
   return inflight
 }
 
-/** Drop the module cache so the next mount refetches (e.g. after teaching a category). */
+/** Refetch and push fresh categories to every mounted useCategories() (e.g. after teaching one). */
 export function invalidateCategories(): void {
   cached = null
   inflight = null
+  void fetchCategories().then((cats) => {
+    for (const notify of subscribers) notify(cats)
+  })
 }
 
 export function useCategories(): {
@@ -45,12 +49,12 @@ export function useCategories(): {
 } {
   const [categories, setCategories] = useState<CategoryInfo[]>(cached ?? BUILTIN_CATEGORIES)
   useEffect(() => {
-    let alive = true
+    subscribers.add(setCategories)
     void fetchCategories().then((cats) => {
-      if (alive) setCategories(cats)
+      if (subscribers.has(setCategories)) setCategories(cats)
     })
     return () => {
-      alive = false
+      subscribers.delete(setCategories)
     }
   }, [])
   const labels = useMemo(

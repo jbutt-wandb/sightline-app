@@ -64,15 +64,20 @@ def extract_frames(
     ffmpeg = store.require_tool(store.FFMPEG, "ffmpeg")
     frames: list[bytes] = []
     for t in times:
-        result = subprocess.run(
-            [
-                ffmpeg, "-v", "error",
-                "-ss", f"{max(t, 0.0):.3f}", "-i", str(video_path),
-                "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "5",
-                "-f", "image2", "pipe:1",
-            ],
-            capture_output=True,
-        )
+        try:
+            result = subprocess.run(
+                [
+                    ffmpeg, "-v", "error",
+                    "-ss", f"{max(t, 0.0):.3f}", "-i", str(video_path),
+                    "-frames:v", "1", "-vf", f"scale={width}:-2", "-q:v", "5",
+                    "-f", "image2", "pipe:1",
+                ],
+                capture_output=True,
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            logger.warning("frame extraction timed out at %.2fs in %s", t, video_path.name)
+            continue
         if result.returncode == 0 and result.stdout:
             frames.append(result.stdout)
         else:

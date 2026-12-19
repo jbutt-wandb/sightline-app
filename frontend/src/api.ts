@@ -101,11 +101,23 @@ export interface VideoInfo {
   windows_total: number
 }
 
+/** FastAPI's validation errors send detail as an array of {msg, ...}; render it readably. */
+function detailText(detail: unknown): string | null {
+  if (!detail) return null
+  if (Array.isArray(detail)) {
+    const msgs = detail.map((d) =>
+      d && typeof d === 'object' && 'msg' in d ? String((d as { msg: unknown }).msg) : String(d),
+    )
+    return msgs.filter(Boolean).join('; ') || null
+  }
+  return String(detail)
+}
+
 async function errorFrom(res: Response): Promise<Error> {
   let detail = `${res.status} ${res.statusText}`
   try {
     const body = await res.json()
-    if (body.detail) detail = String(body.detail)
+    detail = detailText(body.detail) ?? detail
   } catch {
     // keep status text
   }
@@ -145,7 +157,7 @@ export function uploadVideo(
         resolve(xhr.response as VideoInfo)
       } else {
         const body = xhr.response as { detail?: unknown } | null
-        reject(new Error(body?.detail ? String(body.detail) : `${xhr.status} ${xhr.statusText}`))
+        reject(new Error(detailText(body?.detail) ?? `${xhr.status} ${xhr.statusText}`))
       }
     }
     xhr.onerror = () => reject(new Error('Network error during upload'))
@@ -285,7 +297,7 @@ export function createTaughtSnag(
         resolve(xhr.response as TaughtSnagCreated)
       } else {
         const body = xhr.response as { detail?: unknown } | null
-        reject(new Error(body?.detail ? String(body.detail) : `${xhr.status} ${xhr.statusText}`))
+        reject(new Error(detailText(body?.detail) ?? `${xhr.status} ${xhr.statusText}`))
       }
     }
     xhr.onerror = () => reject(new Error('Network error during upload'))
@@ -300,7 +312,7 @@ export function createTaughtSnag(
 }
 
 export async function setTaughtSnagEnabled(id: string, enabled: boolean): Promise<void> {
-  const res = await fetch(`/api/taught-snags/${id}`, {
+  const res = await fetch(`/api/taught-snags/${encodeURIComponent(id)}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ enabled }),
@@ -309,10 +321,10 @@ export async function setTaughtSnagEnabled(id: string, enabled: boolean): Promis
 }
 
 export async function deleteTaughtSnag(id: string): Promise<void> {
-  const res = await fetch(`/api/taught-snags/${id}`, { method: 'DELETE' })
+  const res = await fetch(`/api/taught-snags/${encodeURIComponent(id)}`, { method: 'DELETE' })
   if (!res.ok) throw await errorFrom(res)
 }
 
 export function taughtExampleUrl(id: string, n: number): string {
-  return `/api/taught-snags/${id}/examples/${n}`
+  return `/api/taught-snags/${encodeURIComponent(id)}/examples/${n}`
 }

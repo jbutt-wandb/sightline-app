@@ -1,7 +1,10 @@
 """Onboarding pipeline for taught snags: screen the text, compile a detection spec.
 
-Raw user text never reaches analysis prompts; it is screened by a Decisions
-predicate and then distilled by gpt-6.3-astra into a bounded DetectionSpec.
+The user's description never reaches analysis prompts raw; it is screened by a
+Decisions predicate and distilled by gpt-6.3-astra into a bounded DetectionSpec.
+The snag name and category label do reach the analysis prompt, but only inside
+the sanitised taught-targets fence (prompt._fence_safe strips anything that
+could close the fence).
 """
 
 import base64
@@ -79,15 +82,19 @@ class TeachError(Exception):
 
 def _reencode_image(name: str, data: bytes) -> bytes:
     """Re-encode an uploaded image to a 768px JPEG (also sanitises the format)."""
-    result = subprocess.run(
-        [
-            store.require_tool(store.FFMPEG, "ffmpeg"), "-v", "error",
-            "-i", "pipe:0", "-frames:v", "1", "-vf", "scale=768:-2",
-            "-q:v", "5", "-f", "image2", "pipe:1",
-        ],
-        input=data,
-        capture_output=True,
-    )
+    try:
+        result = subprocess.run(
+            [
+                store.require_tool(store.FFMPEG, "ffmpeg"), "-v", "error",
+                "-i", "pipe:0", "-frames:v", "1", "-vf", "scale=768:-2",
+                "-q:v", "5", "-f", "image2", "pipe:1",
+            ],
+            input=data,
+            capture_output=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        raise TeachRejected(f"'{name}' took too long to decode", status_code=400)
     if result.returncode != 0 or not result.stdout:
         raise TeachRejected(f"'{name}' is not a readable image", status_code=400)
     return result.stdout
@@ -173,7 +180,12 @@ async def screen(name: str, label: str, text: str) -> tuple[float, Usage]:
         logger.error("teach screen failed: %s", e)
         raise TeachError(e, Usage()) from e
     usage = verify._usage(resp)
-    answer = resp.answers[0]
+    answers = getattr(resp, "answers", None) or []
+    if not answers:
+        err = ValueError("decisions response contained no answers")
+        logger.error("teach screen failed: %s", err)
+        raise TeachError(err, usage)
+    answer = answers[0]
     kind = getattr(answer, "type", None)
     prob = (
         min(max(float(answer.probability), 0.0), 1.0) if kind == "predicate" else 0.0

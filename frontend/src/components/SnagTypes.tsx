@@ -39,9 +39,24 @@ function videoDuration(file: File): Promise<number> {
   })
 }
 
+// Mirrors backend/teach.py IMAGE_EXTS/VIDEO_EXTS (the source of truth), for files
+// whose browser-reported MIME type is empty (.mkv, .heic on some platforms).
+const IMAGE_EXTS = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.bmp']
+const VIDEO_EXTS = ['.mp4', '.mov', '.webm', '.mkv', '.avi', '.m4v']
+
+function mediaKind(file: File): 'image' | 'video' | null {
+  if (file.type.startsWith('image/')) return 'image'
+  if (file.type.startsWith('video/')) return 'video'
+  const dot = file.name.lastIndexOf('.')
+  const ext = dot === -1 ? '' : file.name.slice(dot).toLowerCase()
+  if (IMAGE_EXTS.includes(ext)) return 'image'
+  if (VIDEO_EXTS.includes(ext)) return 'video'
+  return null
+}
+
 async function checkMedia(files: File[]): Promise<string | null> {
-  const images = files.filter((f) => f.type.startsWith('image/'))
-  const videos = files.filter((f) => f.type.startsWith('video/'))
+  const images = files.filter((f) => mediaKind(f) === 'image')
+  const videos = files.filter((f) => mediaKind(f) === 'video')
   if (images.length + videos.length !== files.length) {
     return 'Only images or a video can be used as examples.'
   }
@@ -268,7 +283,7 @@ function TeachForm({ onTaught, onClose }: { onTaught: () => void; onClose: () =>
             ? `Uploading… ${phase.percent}%`
             : phase.kind === 'compiling'
               ? 'Checking & compiling…'
-              : 'Add Snag'}
+              : 'Add snag'}
         </button>
       </div>
     </section>

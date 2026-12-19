@@ -52,7 +52,10 @@ def probe(path: Path) -> tuple[float, int, int]:
         "-show_entries", "stream=codec_type,width,height",
         "-of", "json", str(path),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise ProbeError("ffprobe timed out")
     if result.returncode != 0:
         raise ProbeError(result.stderr.strip() or "ffprobe failed")
     info = json.loads(result.stdout)
@@ -137,16 +140,21 @@ def write_manual(video_id: str, findings: list[Finding]) -> None:
 def generate_thumb(video_id: str, duration_s: float) -> bool:
     """Write thumb.jpg from a frame near the start; returns success."""
     seek = min(1.0, duration_s / 2)
-    result = subprocess.run(
-        [
-            require_tool(FFMPEG, "ffmpeg"),
-            "-ss", f"{seek:.2f}", "-i", str(video_path(video_id)),
-            "-frames:v", "1", "-vf", "scale=480:-1", "-q:v", "4",
-            str(thumb_path(video_id)), "-y",
-        ],
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            [
+                require_tool(FFMPEG, "ffmpeg"),
+                "-ss", f"{seek:.2f}", "-i", str(video_path(video_id)),
+                "-frames:v", "1", "-vf", "scale=480:-1", "-q:v", "4",
+                str(thumb_path(video_id)), "-y",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning("thumbnail generation timed out for video %s", video_id)
+        return False
     if result.returncode != 0:
         logger.warning(
             "thumbnail generation failed for video %s: %s",

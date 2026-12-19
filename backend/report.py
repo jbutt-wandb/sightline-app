@@ -62,14 +62,18 @@ def _badge(severity: str) -> str:
 
 def _extract_frame(video_path: str, finding: Finding, path) -> None:
     t = (finding.start_s + finding.end_s) / 2
-    subprocess.run(
-        [
-            store.require_tool(store.FFMPEG, "ffmpeg"),
-            "-ss", f"{t:.2f}", "-i", video_path,
-            "-frames:v", "1", "-vf", "scale=560:-2", "-q:v", "5", str(path), "-y",
-        ],
-        capture_output=True,
-    )
+    try:
+        subprocess.run(
+            [
+                store.require_tool(store.FFMPEG, "ffmpeg"),
+                "-ss", f"{t:.2f}", "-i", video_path,
+                "-frames:v", "1", "-vf", "scale=560:-2", "-q:v", "5", str(path), "-y",
+            ],
+            capture_output=True,
+            timeout=30,
+        )
+    except subprocess.TimeoutExpired:
+        logger.warning("report frame extraction timed out for finding %s", finding.id)
 
 
 def warm_frames(video_id: str, findings: list[Finding]) -> None:
