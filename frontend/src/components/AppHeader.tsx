@@ -12,7 +12,7 @@ export default function AppHeader() {
     <header className="app-banner">
       <Logo />
       <span className="app-wordmark">Sightline</span>
-      <span className="app-tagline">Property snagging analysis</span>
+      <span className="app-tagline">Inspection analysis</span>
     </header>
   )
 }
