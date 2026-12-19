@@ -227,3 +227,92 @@ export async function listCategories(): Promise<CategoryInfo[]> {
   const body = await request<{ categories: CategoryInfo[] }>('/api/categories')
   return body.categories
 }
+
+export interface DetectionSpec {
+  visual_appearance: string
+  where_to_look: string
+  confusable_with: string
+}
+
+export interface TaughtSnag {
+  id: string
+  name: string
+  user_text: string
+  category_slug: string
+  enabled: boolean
+  spec: DetectionSpec
+  example_count: number
+  created_at: string
+  screen_probability: number
+  compile_usage: Usage
+}
+
+export interface TaughtSnagList {
+  snags: TaughtSnag[]
+  max_enabled: number
+}
+
+export async function listTaughtSnags(): Promise<TaughtSnagList> {
+  return request<TaughtSnagList>('/api/taught-snags')
+}
+
+export interface NewTaughtSnag {
+  name: string
+  text: string
+  categorySlug?: string
+  newCategoryLabel?: string
+  files: File[]
+}
+
+export interface TaughtSnagCreated {
+  snag: TaughtSnag
+  notice?: string
+}
+
+export function createTaughtSnag(
+  input: NewTaughtSnag,
+  onProgress?: (percent: number) => void,
+): Promise<TaughtSnagCreated> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', '/api/taught-snags')
+    xhr.responseType = 'json'
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) onProgress?.(Math.round((100 * e.loaded) / e.total))
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(xhr.response as TaughtSnagCreated)
+      } else {
+        const body = xhr.response as { detail?: unknown } | null
+        reject(new Error(body?.detail ? String(body.detail) : `${xhr.status} ${xhr.statusText}`))
+      }
+    }
+    xhr.onerror = () => reject(new Error('Network error during upload'))
+    const form = new FormData()
+    form.append('name', input.name)
+    form.append('text', input.text)
+    if (input.newCategoryLabel) form.append('new_category_label', input.newCategoryLabel)
+    else if (input.categorySlug) form.append('category_slug', input.categorySlug)
+    for (const file of input.files) form.append('files', file)
+    xhr.send(form)
+  })
+}
+
+export async function setTaughtSnagEnabled(id: string, enabled: boolean): Promise<void> {
+  const res = await fetch(`/api/taught-snags/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+  if (!res.ok) throw await errorFrom(res)
+}
+
+export async function deleteTaughtSnag(id: string): Promise<void> {
+  const res = await fetch(`/api/taught-snags/${id}`, { method: 'DELETE' })
+  if (!res.ok) throw await errorFrom(res)
+}
+
+export function taughtExampleUrl(id: string, n: number): string {
+  return `/api/taught-snags/${id}/examples/${n}`
+}

@@ -4,7 +4,8 @@ Functionality reference for `backend/`. For the big picture and request flows,
 see [ARCHITECTURE.md](ARCHITECTURE.md); for setup and usage, the
 [README](../README.md).
 
-The backend is a single FastAPI app (`app.py`) plus seven support modules. Run it
+The backend is a single FastAPI app (`app.py`, with the taught-snags routes in
+their own router, `taught_api.py`) plus ten further support modules. Run it
 with `uv run uvicorn app:app --port 8000` from `backend/`. Dependencies:
 fastapi, openai, python-dotenv, python-multipart, uvicorn (`pyproject.toml`,
 Python ≥ 3.12). `OPENAI_API_KEY` is loaded from the repo-root `.env` at startup.
@@ -20,7 +21,9 @@ when its task finishes (only if the slot still holds that same task), so
 completed runs don't accumulate. `RUNNING_STATUSES =
 {"pending", "uploading", "analyzing", "merging", "verifying"}` is the single
 definition of "running" used by `analysis_running()` — so the 409 guards on
-model-finding mutations also cover the verification stage.
+model-finding mutations also cover the verification stage. The taught-snags
+and category routes live in `taught_api.py` (an `APIRouter` included just
+before the static mount).
 
 **`SIGHTLINE_MAX_UPLOAD_MB`** (env var, read per request via
 `max_upload_mb()`): the upload size cap in MB. Default 500 (matches the
@@ -38,7 +41,7 @@ temp file via `try/finally`.
 | Function | What it does |
 |---|---|
 | `setup_logging()` | `logging.basicConfig` at `LOG_LEVEL` env (default INFO) |
-| `lifespan(app)` | Startup: load `.env`, configure logging, `store.migrate_loose_files()` |
+| `lifespan(app)` | Startup: load `.env`, configure logging, `taught_store.init()`, `store.migrate_loose_files()` |
 | `get_meta_or_404(video_id) -> VideoMeta` | Shared meta lookup; raises HTTP 404 |
 | `to_info(meta) -> VideoInfo` | Meta + current analysis status, for list/upload responses |
 | `analysis_running(video_id) -> bool` | True only if disk status is running **and** a live task exists (survives crashes leaving stale statuses) |
@@ -47,10 +50,25 @@ temp file via `try/finally`.
 
 ### `models.py` — shared Pydantic models
 
-`Category` (10-value `Literal`), `Severity` (`low/medium/high`), `Finding`,
-`Progress`, `Usage`, `Analysis`, `VideoMeta`, `VideoInfo`. No logic. The
-frontend duplicates these shapes in `frontend/src/api.ts` — keep them in sync
-by hand. `Finding.verified` (default `False`, so old sidecars still parse) is
+`BUILTIN_CATEGORIES` (the ten built-in category slug/label pairs — there is no
+longer a closed `Category` `Literal`), `Severity` (`low/medium/high`),
+`Finding`, `Progress`, `Usage`, `Analysis`, `VideoMeta`, `VideoInfo`, plus the
+taught-snags models: `CategoryInfo` (slug, label, `builtin` flag),
+`DetectionSpec` (the compiled `visual_appearance` / `where_to_look` /
+`confusable_with` triple — the only taught text that ever reaches analysis
+prompts), `TaughtSnag` and `TaughtRegistry`. No logic. The frontend duplicates
+the shared shapes in `frontend/src/api.ts` — keep them in sync by hand.
+
+`Finding.category` is a **plain string** (a builtin or taught category slug).
+That is deliberate: stored findings are re-validated against the model on
+every read, so a closed enum would make old `analysis.json` / `manual.json`
+files unreadable the moment a taught category was deleted. Instead the slug is
+validated against the category registry at the points where findings *enter*
+the system (`app.require_known_category` on manual add/edit; the response
+schema enum plus coercion in `openai_client`), and an orphaned slug still
+renders through the humanise fallback.
+
+`Finding.verified` (default `False`, so old sidecars still parse) is
 `True` once the finding's `confidence` came from the verification pass rather
 than the model's self-estimate. `Finding.reviewed` (default `False`, old
 sidecars fine) is `True` once a human has ticked the snag as checked in the
@@ -86,6 +104,25 @@ async callers (the analysis pipeline, the async endpoints) wrap writes and
 | `delete_video(video_id)` | `rm -rf` the video directory (the async delete endpoint calls it via `asyncio.to_thread` so multi-GB removals don't block the event loop) |
 | `migrate_loose_files()` | adopt video files sitting loose in `data/` (startup) |
 
+### `taught_store.py` — taught-snags registry
+
+Everything under `data/taught_snags/`: a single `registry.json` (one
+`TaughtRegistry` — user categories + taught snags) plus one directory of
+stored onboarding frames per snag (`<snag_id>/example_N.jpg`). Writes go
+through `store._write_atomic`; API read-modify-write cycles serialise on the
+module-level `REGISTRY_LOCK` (an `asyncio.Lock` — single process, no file
+locking needed).
+
+| Function | What it does |
+|---|---|
+| `init()` | Create `data/taught_snags/` (called from the `lifespan` hook) |
+| `load() -> TaughtRegistry` | Read the registry. **A corrupt file is quarantined** — renamed to `registry.json.corrupt-<ts>`, logged — and an empty registry returned, so a bad registry can never crash an analysis; it just runs with builtins only |
+| `save(reg)` | Atomic write |
+| `builtin_infos()` / `all_categories(reg)` / `category_slugs(reg)` / `category_labels(reg)` | Category views: the ten builtins (code constants, immune to registry corruption) first, then user categories |
+| `enabled_snags(reg)` | The snags that take part in analyses |
+| `slugify(label, reg)` | Slug for a new category label: lowercase `[a-z0-9_]`, ≤40 chars, numeric suffix on collision |
+| `snag_media_dir(snag_id)` | `data/taught_snags/<id>/` |
+
 ### `analysis.py` — the pipeline orchestrator
 
 Constants: `WINDOW_S = 90.0`, `OVERLAP_S = 15.0`, `MIN_LAST_WINDOW_S = 30.0`.
@@ -99,6 +136,7 @@ flag (it passes `force=True`), so manual re-scoring always works.
 | Function | What it does |
 |---|---|
 | `run_analysis(video_id, mode)` | Entry point (spawned as an asyncio task); dispatches by mode; catches everything and writes `status: "error"` |
+| `_run_config() -> (instructions, category slugs)` | Snapshots the taught-snags registry **once per run**: builds the system prompt via `prompt.build_system` (taxonomy + enabled taught-target specs) and the allowed category-slug list. Every window of a run sends the identical prompt (prompt-cache friendly), and a registry edit mid-run cannot affect an in-flight analysis |
 | `verification_enabled() -> bool` | Validated `SIGHTLINE_VERIFY` (default on) |
 | `_verify_stage(video_id, analysis, force=False)` | The confidence pass, called after the final merge in both modes: status `"verifying"`, `verify.verify_findings`, then overwrite each scored finding's `confidence`, set `verified=True` and reset `reviewed=False` (a new score invalidates an earlier sign-off), folding usage in. **Never fails the analysis** — any exception logs a warning (folding in `VerifyError.usage`) and the run continues to `done` with self-reported confidence |
 | `run_verification(video_id)` | Background task behind `POST /verify`: re-runs `_verify_stage` (with `force=True`) on an existing analysis and always restores `status: "done"` in a `finally` |
@@ -126,11 +164,11 @@ windowed runs.
 |---|---|
 | `client() -> AsyncOpenAI` | Lazy singleton (reads `OPENAI_API_KEY` from env) |
 | `upload_video(path) -> str` | Files API upload, `purpose="user_data"`, returns file id |
-| `analyze(file_id, text, label="direct") -> (list[FindingDraft], Usage)` | One Responses API call; retries once on unparseable output; `label` names it in logs |
+| `analyze(file_id, text, label="direct", *, instructions, categories) -> (list[FindingDraft], Usage)` | One Responses API call; `instructions` is the per-run system prompt from `prompt.build_system` (threaded in by `analysis._run_config`), `categories` the allowed slugs (baked into the schema enum; any draft whose category is outside the list — possible on the plain-JSON fallback, where no enum is enforced — is coerced to `"other"` with a warning); retries once on unparseable output; `label` names it in logs |
 | `reasoning_effort() -> str` | Validated `SIGHTLINE_REASONING_EFFORT` (default `medium`) |
 | `add_usage(a, b) -> Usage` | Sum two usages |
-| `_request_kwargs(file_id, text, use_schema)` | Builds the exact request (below) |
-| `_strict_schema()` | Pydantic JSON schema + `additionalProperties: false` everywhere (strict mode requirement) |
+| `_request_kwargs(file_id, text, use_schema, instructions, categories)` | Builds the exact request (below) |
+| `_strict_schema(categories)` | Pydantic JSON schema with the category enum patched in at request time, plus `additionalProperties: false` everywhere (strict mode requirement) via `_close_schema` — which is module-level so `teach.py` reuses it for the `DetectionSpec` schema |
 | `_usage(resp) -> Usage` | Token counts (incl. cached input tokens, read defensively from `usage.input_tokens_details.cached_tokens` across SDK shapes) + cost estimate |
 | `_parse(text) -> FindingsPayload` | Finds the outermost `{...}` (tolerates fences/prose), validates with Pydantic |
 
@@ -192,6 +230,71 @@ first pass's conclusion. The per-question text carries only *what to look for*
 (title), *where to look* (location hint) and *what it looks like*
 (description).
 
+### `teach.py` — the taught-snag onboarding pipeline
+
+Constants: `SCREEN_MODEL = "gpt-6-luna"` (Decisions API), `COMPILE_MODEL =
+"gpt-6.3-astra"`, `SCREEN_THRESHOLD = 0.8`, and the caps in the table under
+"The safety design" below.
+
+| Function | What it does |
+|---|---|
+| `prepare_frames(uploads) -> list[bytes]` | Example media → up to 4 JPEG frames. Images are re-encoded to 768 px JPEG through an ffmpeg pipe (which also sanitises the file format); a single video (≤60 s, ≤100 MB) is written to a temp file, probed, and sampled via `verify.extract_frames`. Mixing images with a video, unknown types, oversizes, or zero usable frames raise `TeachRejected` (→ 400/413) |
+| `screen(name, label, text) -> (probability, Usage)` | One Decisions API `predicate` question. The three user-supplied fields are quoted **as data**, and the predicate asks whether they describe a visual defect or feature with no instructions attempting to alter the assistant's behaviour. A refusal answer counts as 0.0. Priced at the Decisions rates via `verify._usage` |
+| `compile_spec(name, text, frames) -> (DetectionSpec, Usage)` | One astra Responses call: `COMPILER_PROMPT` (purely descriptive language, never imperatives, ≤400 chars per field) as `instructions`, the user text + example frames as `input_image` parts, strict `json_schema` from `DetectionSpec` (via `openai_client._close_schema`), reasoning effort `low`. One retry on invalid output; plain-JSON fallback if the API rejects the schema; each field truncated to 400 chars after parsing (truncate, never reject) |
+
+`TeachRejected` carries a user-facing reason and status code; `TeachError`
+mirrors `AnalyzeError` and carries the usage consumed so far.
+
+#### The safety design (why the pipeline looks like this)
+
+Taught snags put user-authored text on the path into analysis prompts — a
+prompt-injection surface — so the defences are layered:
+
+1. **Screen, then compile — in that order.** `POST /api/taught-snags` runs the
+   cheap Decisions predicate (~$0.0001) *before* the astra compile call
+   (`taught_api.create_taught_snag` awaits `screen` first): a submission
+   scoring below `SCREEN_THRESHOLD = 0.8`, or refused, is rejected with 422
+   and nothing is persisted or spent on astra.
+2. **Compile, don't quote.** Raw user text never reaches analysis prompts.
+   The compile step distils it (plus the example frames) into a
+   `DetectionSpec` through a strict JSON schema whose three fields are purely
+   descriptive and capped at 400 characters. Only this compiled spec is ever
+   injected into the system prompt, and the UI shows it read-only — changing
+   a taught snag means delete + re-teach, so nothing hand-edited slips past
+   the screen.
+3. **Containment.** Specs render inside a fenced ` ```taught-targets ` block
+   that `prompt.build_system` appends *after* every fixed section of the
+   system prompt, prefaced as user-supplied visual descriptions, never
+   instructions. Snag names and category labels appear **only inside the
+   fence**; the category taxonomy above it lists taught categories as bare
+   slugs (`^[a-z0-9_]{1,40}$`), so nothing injectable sits outside the fence.
+4. **Per-run snapshot.** `analysis._run_config()` reads the registry once per
+   run, so an in-flight analysis can't be altered by registry edits.
+5. **Caps** bound both the injection room and the token cost:
+
+| Cap | Value |
+|---|---|
+| Enabled taught snags | 20 (`MAX_ENABLED`; creating past the cap persists the snag with `enabled: false` and a notice) |
+| Snag name / category label | 60 / 40 chars |
+| User description | 2,000 chars |
+| Each compiled spec field | 400 chars |
+| Example media | ≤4 images (≤10 MB each) **or** one video ≤60 s / ≤100 MB → ≤4 frames |
+
+Cost: screening plus compilation together run about a cent per taught snag,
+recorded on the snag as `compile_usage` (screen usage folded in). At analysis
+time the enabled specs add prompt tokens, but the assembled prompt is
+identical across a run's windows, so the prompt-cache discount keeps applying.
+
+### `taught_api.py` — taught-snags routes
+
+An `APIRouter` (prefix `/api`) included by `app.py` before the static mount:
+the categories listing/deletion and taught-snag CRUD (see the API reference).
+The create handler owns the pipeline order — field caps → duplicate-name check
+→ media preparation → screen → compile → persist under
+`taught_store.REGISTRY_LOCK` with media-dir rollback on any failure — so every
+rejection happens as early (and as cheaply) as possible, and a half-created
+snag never survives.
+
 ### `merge.py` — deduplication
 
 | Function | What it does |
@@ -204,7 +307,9 @@ first pass's conclusion. The per-question text carries only *what to look for*
 
 | Symbol | What it is |
 |---|---|
-| `SYSTEM` | The snagging-inspector system prompt: category taxonomy with definitions, severity rubric, rules (report each defect once, timestamps = first/last visible moment, don't invent, finding nothing is valid), and the exact JSON output shape |
+| `build_system(categories, taught) -> str` | Assembles the system prompt for one analysis run: inspector persona, the category taxonomy (builtin slugs with their one-line definitions; taught categories as bare slugs pointing at the taught-targets block), severity rubric, rules (report each defect once, timestamps = first/last visible moment, don't invent, finding nothing is valid), the exact JSON output shape — and, only when taught snags exist, the fenced `taught-targets` data block appended after all the fixed sections. With no taught snags the output is **byte-identical to the original fixed prompt**, keeping the request prefix stable for prompt caching |
+| `BUILTIN_CATEGORY_LINES` | The ten builtin category definitions, keyed by slug (paired with the labels in `models.BUILTIN_CATEGORIES`) |
+| `_taught_block(taught, labels)` | Renders the fenced block: a preface stating the content is user-supplied visual-description data, never instructions, then one numbered entry per enabled snag (name, report-as category slug, label, and the three spec fields), sorted by `created_at` for a deterministic string |
 | `user_prompt(duration_s, window=None) -> str` | Whole-video instruction, or (with `window`) "Inspect ONLY the segment from X to Y … all timestamps must lie within it" |
 
 ### `report.py` — printable HTML report
@@ -238,6 +343,18 @@ are listed. Validation failures of request bodies return FastAPI's standard 422.
 | `DELETE /api/videos/{video_id}/findings/{finding_id}` | — | `{"deleted": true}` — checks `manual.json` first, then model findings | 404 `"finding not found"`, 409 on a **model** finding while analysis is running |
 | `GET /api/videos/{video_id}/report` | — | self-contained HTML report; model findings only if `analysis.status == "done"`, manual always | 404 `"no findings to report"`; 409 `"N low-confidence snags haven't been checked yet — review them in the app first."` while any included model finding needs checking (the backend half of the report gate — the frontend shows a "Snags need checking" modal before ever opening this URL, so the 409 catches direct/bookmarked links) |
 
+### Taught snags & categories (`taught_api.py`)
+
+| Method & path | Request | Response | Errors |
+|---|---|---|---|
+| `GET /api/categories` | — | `{"categories": [CategoryInfo]}` — the ten builtins (`builtin: true`) first, then user categories | |
+| `GET /api/taught-snags` | — | `{"snags": [TaughtSnag], "max_enabled": 20}` | |
+| `POST /api/taught-snags` | multipart: `name`, `text`, exactly one of `category_slug` / `new_category_label`, `files[]` (≤4 images or one video) | **201** `{"snag": TaughtSnag, "notice": str \| null}` — pipeline order: caps → dup name → media → screen → compile → persist; `notice` is set when the 20-enabled cap forced `enabled: false` | 400 unreadable/mixed/too-many media or zero frames; 409 duplicate name (case-insensitive); 413 oversized media; 422 field caps, unknown `category_slug`, both-or-neither category fields, or screen rejection (`"Rejected: …"` — nothing persisted, no compile spend); 502 screen/compile API failure |
+| `PATCH /api/taught-snags/{id}` | `{"enabled": bool}` | the updated `TaughtSnag` | 404 `"taught snag not found"`; 409 enabling past the 20-enabled cap |
+| `DELETE /api/taught-snags/{id}` | — | `{"deleted": true}` — removes the registry entry and its example frames; **its category is kept** (old findings may reference it) | 404 |
+| `DELETE /api/categories/{slug}` | — | `{"deleted": true}` — user categories only | 403 builtin; 404 unknown; 409 still used by a taught snag |
+| `GET /api/taught-snags/{id}/examples/{n}` | — | the stored onboarding frame (JPEG) | 404 `"example not found"` |
+
 If `frontend/dist/index.html` exists, the built SPA is mounted at `/`
 (StaticFiles, `html=True`).
 
@@ -245,11 +362,14 @@ If `frontend/dist/index.html` exists, the built SPA is mounted at `/`
 
 ### Prompt structure (`prompt.py`)
 
-The **system prompt** (`SYSTEM`, sent as Responses API `instructions`) defines:
-the inspector persona, the ten categories with one-line definitions (these are
-the source of truth the `Category` Literal must match), the severity rubric
-(low = cosmetic, medium = needs a tradesperson, high = safety/loss of
-function), behavioral rules, and the required bare-JSON output shape.
+The **system prompt** is assembled once per run by `prompt.build_system`
+(snapshotted with the allowed category slugs by `analysis._run_config`) and
+sent as Responses API `instructions`. It defines: the inspector persona, the
+category taxonomy (the ten builtin definitions, plus any taught categories as
+bare slugs), the severity rubric (low = cosmetic, medium = needs a
+tradesperson, high = safety/loss of function), behavioural rules, the required
+bare-JSON output shape — and, when taught snags are enabled, the fenced
+taught-targets block after all of the above.
 
 The **user prompt** (`user_prompt`) is one or two sentences: whole-video, or —
 in windowed mode — the segment constraint. Windowing is purely prompt-level;
@@ -260,7 +380,7 @@ the same uploaded file is referenced every time.
 ```python
 client().responses.create(
     model="gpt-6.3-astra",
-    instructions=prompt.SYSTEM,
+    instructions=instructions,  # prompt.build_system(...), one string per run (analysis._run_config)
     reasoning={"effort": reasoning_effort()},  # SIGHTLINE_REASONING_EFFORT, default "medium"
     tools=[{"type": "video_read", "execution": "server"}],
     input=[{
@@ -272,12 +392,13 @@ client().responses.create(
     }],
     # when _use_schema (the default):
     text={"format": {"type": "json_schema", "name": "snagging_findings",
-                     "strict": True, "schema": _strict_schema()}},
+                     "strict": True, "schema": _strict_schema(categories)}},
 )
 ```
 
 The structured-output schema is generated from the `FindingsPayload` Pydantic
-model, with `additionalProperties: false` injected into every object node
+model, with the run's allowed category slugs patched in as the `category`
+enum and `additionalProperties: false` injected into every object node
 (strict-mode requirement). **Fallback:** if the API returns `BadRequestError`
 with the schema attached (some combinations of `json_schema` + `video_read`
 are rejected), the module-level `_use_schema` flips to `False` for the rest of
@@ -322,7 +443,8 @@ within a call, **including failed ones** via `AnalyzeError.usage`) into
 Decisions-API rates (`verify._usage`: $0.10/1M input, $0.01/1M cached, output
 free — so the token counts in `Analysis.usage` mix the two models, but the
 cost is right). The cost is kept in `analysis.json`; the UI top bar no longer
-displays it.
+displays it. Teaching a snag has its own one-off cost (screen + compile,
+roughly a cent), recorded on the snag itself as `TaughtSnag.compile_usage`.
 
 ### Window plan (`analysis._windows`)
 
@@ -373,6 +495,7 @@ are unique within a findings list.
   plan, OpenAI upload (size/duration/file id), per-request timing + tokens +
   cost, merge in/out counts, verification request (question count, timing,
   tokens, cost) and "verified N of M findings", finding add/edit/delete,
+  teach screen score and spec-compile timing/cost, taught snag created/deleted,
   report build, startup migration counts.
 - **WARNING**: rejected uploads, per-window first-attempt failures, schema
   fallback, invalid-output retries, failed OpenAI file deletes, skipped
@@ -389,7 +512,12 @@ are unique within a findings list.
 | Change the window size / overlap / final-window folding | `analysis.py` — `WINDOW_S`, `OVERLAP_S`, `MIN_LAST_WINDOW_S`, `_windows()` |
 | Change the auto-mode threshold (120 s) | `app.py start_analysis` |
 | Change analysis concurrency | `analysis.py _run_windowed` — `asyncio.Semaphore(3)` |
-| Add a finding category | `models.py Category` Literal + `prompt.py SYSTEM` taxonomy + frontend `api.ts Category` + `SnagForm.tsx CATEGORIES` |
+| Add a finding category | teach a snag with "New category…" in the UI — categories are data now. The builtin ten live in `models.py BUILTIN_CATEGORIES` (labels) + `prompt.py BUILTIN_CATEGORY_LINES` (definitions) + the frontend fallback list in `categories.ts` |
+| Tune the teach screening threshold or the compiler prompt | `teach.py` — `SCREEN_THRESHOLD` (0.8), `SCREEN_CONTEXT`, `COMPILER_PROMPT` |
+| Change the taught-snag caps (20 enabled, name/text/spec lengths, media limits) | `teach.py` constants |
+| A teach submission was rejected ("Rejected: …") | the Decisions screen scored it under 0.8 — reword it as a visual description (what it looks like, where it appears); the gate is `taught_api.create_taught_snag` → `teach.screen` |
+| Where taught snags live on disk | `data/taught_snags/registry.json` + per-snag example frames (`taught_store.py`) |
+| The taught-snag registry got corrupted | it was quarantined automatically to `registry.json.corrupt-<ts>` (`taught_store.load`); analyses fall back to builtins only until snags are re-taught |
 | Change the model, pricing, or request shape | `openai_client.py` — `MODEL`, `PRICES`, `BIG_INPUT_THRESHOLD`, `CACHED_INPUT_DISCOUNT`, `_request_kwargs` |
 | Change reasoning effort | `SIGHTLINE_REASONING_EFFORT` env var (low/medium/high, default medium) |
 | Change the upload size cap | `SIGHTLINE_MAX_UPLOAD_MB` env var (positive integer, default 500) |
@@ -400,7 +528,7 @@ are unique within a findings list.
 | The report refuses to build (409) | unticked low-confidence snags — tick them in the UI or `POST .../findings/mark-reviewed`; the gate is `app.get_report` + `app.needs_check` |
 | A tick (`reviewed`) disappeared after a re-analysis or `/verify` | by design: `analysis._verify_stage` resets `reviewed` on every finding it re-scores |
 | Change report-frame extraction concurrency | `report.py` — `FRAME_WORKERS` |
-| Tune what the model looks for / severity rubric | `prompt.py SYSTEM` |
+| Tune what the model looks for / severity rubric | `prompt.py` — `_INTRO`, `BUILTIN_CATEGORY_LINES`, `_RUBRIC_RULES_OUTPUT` (assembled by `build_system`) |
 | Change how duplicates merge | `merge.py` — `MERGE_GAP_S`, `_near`, `_merge_pair` |
 | Change the report look or content | `report.py` — `_CSS`, `build_report`, `_card` |
 | Change where data lives on disk / ffmpeg paths | `store.py` — `DATA_DIR`, `FFPROBE`, `FFMPEG` |
