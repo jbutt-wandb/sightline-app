@@ -13,3 +13,6 @@ __pycache__/
 
 # OS noise
 .DS_Store
+
+# project planning notes stay local
+docs/next_steps.md
